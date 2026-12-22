@@ -270,7 +270,9 @@ r.post('/preps/:id/make', kitchen, async (req, res) => {
     const short = inputs.filter((i) => i.m.stock < i.qty);
     if (short.length && !b.allowShort) fail(409, `Not enough in stock: ${short.map((i) => `${i.m.name} (${i.m.stock} of ${i.qty} ${i.m.unit})`).join(', ')}`);
     // Deliveries are sometimes entered late, so the kitchen may still make a little. More than that would create stock from nothing.
-    if (short.length && b.times > 2 && !isManager(req.user)) fail(403, 'Stock shows too little for this. Ask a manager to record more than 2 batches.');
+    // The limit counts what is already below zero, so many small batches do not get around it.
+    const deep = inputs.some((i, n) => round4(i.m.stock - i.qty) < -round4(prep.inputs[n].qty * 2));
+    if (deep && !isManager(req.user)) fail(403, 'Stock shows too little for this. Ask a manager to record it.');
     const expected = round4(prep.yieldQty * b.times);
     const made = b.made ?? expected;
     if (made > expected * 1.5 && !isManager(req.user)) fail(403, `This recipe makes about ${expected}. Ask a manager to record ${made}.`);
