@@ -17,7 +17,7 @@ const ok = async (...a) => {
   assert.ok(r.status < 300, `${a[1]} ${a[2]} gave ${r.status}: ${JSON.stringify(r.body)}`);
   return r.body;
 };
-const login = async (role) => (await call('nobody', 'POST', '/login', { email: `${role}@demo.test`, password: PASSWORD })).cookie.split(';')[0];
+const login = async (role) => (await call('nobody', 'POST', '/login', { loginId: role, password: PASSWORD })).cookie.split(';')[0];
 const sale = (qty) => ({ type: 'pickup', clientId: randomUUID(), lines: [{ itemId: String(naan._id), qty }] });
 const cash = (o) => ({ payments: [{ mode: 'cash', amount: o.totals.total }] });
 

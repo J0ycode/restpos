@@ -34,7 +34,7 @@ export const Outlet = model('Outlet', S({
 
 export const User = model('User', S({
   name: { type: String, required: true },
-  email: { type: String, required: true, unique: true },
+  loginId: { type: String, required: true },
   passwordHash: { type: String, required: true, select: false },
   role: { type: String, enum: ['owner', 'manager', 'cashier', 'captain', 'kitchen'], required: true },
   outletIds: [{ type: Id, ref: 'Outlet' }],
@@ -42,7 +42,7 @@ export const User = model('User', S({
   salary: { type: Number, default: 0 },
   active: { type: Boolean, default: true },
   tokenVersion: { type: Number, default: 0 },
-}));
+}, [[{ loginId: 1 }, { unique: true, partialFilterExpression: { loginId: { $type: 'string' } } }]]));
 /** Sign-ins ended early by signing out. Each one is dropped once its cookie would have expired anyway. */
 export const EndedSession = model('EndedSession', new Schema({ _id: String, expiresAt: { type: Date, index: { expireAfterSeconds: 0 } } }));
 

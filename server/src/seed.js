@@ -16,7 +16,7 @@ export async function seed(password) {
   const passwordHash = await hashPassword(password);
   await M.User.create([
     ['Asha Rao', 'owner', 0, [main._id, second._id]], ['Dev Menon', 'manager', 4500000], ['Farah Khan', 'cashier', 2400000], ['Kiran Das', 'captain', 2000000], ['Tenzin Lama', 'kitchen', 2800000],
-  ].map(([name, role, salary, outletIds]) => ({ name, email: `${role}@demo.test`, role, salary, outletIds: outletIds || [main._id], passwordHash })));
+  ].map(([name, role, salary, outletIds]) => ({ name, loginId: role, role, salary, outletIds: outletIds || [main._id], passwordHash })));
 
   const cats = await M.Category.create(['Starters', 'Tandoor', 'Mains', 'Breads', 'Rice', 'Desserts', 'Drinks'].map((name, sort) => ({ outletId, name, sort })));
   const cat = (n) => cats.find((c) => c.name === n)._id;
@@ -72,7 +72,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   await mongoose.connect(config.mongoUrl, { serverSelectionTimeoutMS: 5000 });
   try {
     await seed(process.env.SEED_PASSWORD);
-    console.log('Demo data added. Sign in as owner@demo.test with SEED_PASSWORD from server/.env');
+    console.log('Demo data added. Sign in as owner with SEED_PASSWORD from server/.env');
   } catch (e) {
     console.error(e.message);
     process.exitCode = 1;

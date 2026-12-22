@@ -56,7 +56,7 @@ before(async () => {
   second = await M.Outlet.findOne({ code: 'JN' });
   items = await M.Item.find({ outletId: main._id }).lean();
   for (const role of ['owner', 'manager', 'cashier']) {
-    jars[role] = (await call(role, 'POST', '/login', { email: `${role}@demo.test`, password: PASSWORD })).cookie.split(';')[0];
+    jars[role] = (await call(role, 'POST', '/login', { loginId: role, password: PASSWORD })).cookie.split(';')[0];
   }
 });
 after(async () => {

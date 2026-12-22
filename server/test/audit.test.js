@@ -34,7 +34,7 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}/api`;
   main = await M.Outlet.findOne({ code: 'IN' });
   naan = await M.Item.findOne({ outletId: main._id, code: 'BR02' });
-  for (const role of ['owner', 'manager', 'cashier']) jars[role] = (await call(role, 'POST', '/login', { email: `${role}@demo.test`, password: PASSWORD })).cookie.split(';')[0];
+  for (const role of ['owner', 'manager', 'cashier']) jars[role] = (await call(role, 'POST', '/login', { loginId: role, password: PASSWORD })).cookie.split(';')[0];
 });
 after(async () => {
   server?.closeAllConnections();
@@ -268,7 +268,7 @@ test('splitting a bill does not approve a bigger discount', async () => {
 });
 
 test('a manager cannot take over an account that has no outlet', async () => {
-  const lost = await M.User.create({ name: 'Lost', email: 'lost@demo.test', role: 'cashier', outletIds: [], passwordHash: 'x' });
+  const lost = await M.User.create({ name: 'Lost', loginId: 'lost', role: 'cashier', outletIds: [], passwordHash: 'x' });
   assert.equal((await call('manager', 'PATCH', `/staff/${lost._id}`, { outletIds: [String(main._id)], password: 'taken-over-123' })).status, 403);
   await ok('owner', 'PATCH', `/staff/${lost._id}`, { outletIds: [String(main._id)] });
   assert.equal((await call('owner', 'PATCH', `/staff/${lost._id}`, { outletIds: [] })).status, 400);

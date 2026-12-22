@@ -38,7 +38,7 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}/api`;
   main = await M.Outlet.findOne({ code: 'IN' });
   for (const i of await M.Item.find({ outletId: main._id })) items[i.code] = i;
-  for (const role of ['owner', 'manager', 'cashier', 'captain', 'kitchen']) jars[role] = (await call('nobody', 'POST', '/login', { email: `${role}@demo.test`, password: PASSWORD })).cookie.split(';')[0];
+  for (const role of ['owner', 'manager', 'cashier', 'captain', 'kitchen']) jars[role] = (await call('nobody', 'POST', '/login', { loginId: role, password: PASSWORD })).cookie.split(';')[0];
 });
 after(async () => {
   server?.closeAllConnections();

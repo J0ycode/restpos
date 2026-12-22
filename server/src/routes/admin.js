@@ -7,27 +7,32 @@ import {
   allow, audit, canUseOutlet, checkPassword, endSession, fail, hashPassword, idParam, openStream, parse, requireOutlet, requireUser, startSession, token, zId, zMoney, zName, zText,
 } from '../lib.js';
 import { Outlet, User } from '../models.js';
+import { zLoginId } from '../services/login-ids.js';
 import { razorpayReady } from '../services/razorpay.js';
 import { ordersReady } from '../services/whatsapp.js';
 
 const r = Router();
 const loginLimit = rateLimit({ windowMs: 15 * 60000, limit: 20, skipSuccessfulRequests: true, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many attempts. Try again in 15 minutes.' } });
-const zEmail = z.email().max(120).transform((s) => s.toLowerCase());
+// Guesses at one account from many networks. High enough that a guesser cannot easily lock staff out.
+const accountLimit = rateLimit({
+  windowMs: 15 * 60000, limit: 50, skipSuccessfulRequests: true, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many attempts for this login ID. Try again in 15 minutes.' },
+  keyGenerator: (req) => String(req.body?.loginId ?? '').trim().toLowerCase().slice(0, 120),
+});
 const zPassword = z.string().min(10, 'Use at least 10 characters').max(200);
 const dummyHash = await hashPassword(token());
 
 const profile = async (user, mustChange = false) => ({
   mustChange, connections: { pay: razorpayReady(), whatsapp: ordersReady() },
-  user: { _id: user._id, name: user.name, email: user.email, role: user.role },
+  user: { _id: user._id, name: user.name, loginId: user.loginId, role: user.role },
   outlets: await Outlet.find(user.role === 'owner' ? {} : { _id: { $in: user.outletIds } }).sort({ name: 1 }).lean(),
 });
 
-r.post('/login', loginLimit, async (req, res) => {
-  const b = parse(z.object({ email: zEmail, password: z.string().max(200) }), req.body);
-  const user = await User.findOne({ email: b.email, active: true }).select('+passwordHash');
-  // Always do the hash work, so timing does not reveal which emails exist.
+r.post('/login', loginLimit, accountLimit, async (req, res) => {
+  const b = parse(z.object({ loginId: z.string().trim().toLowerCase().max(120), password: z.string().max(200) }), req.body);
+  const user = await User.findOne({ loginId: b.loginId, active: true }).select('+passwordHash');
+  // Always do the hash work, so timing does not reveal which login IDs exist.
   const ok = await checkPassword(b.password, user?.passwordHash || dummyHash);
-  if (!user || !ok) fail(401, 'Wrong email or password');
+  if (!user || !ok) fail(401, 'Wrong login ID or password');
   const weak = config.production && b.password.length < 10;
   startSession(res, user, weak);
   res.json(await profile(user, weak));
@@ -98,7 +103,7 @@ r.post('/outlets/:id/secret', requireUser, allow(), async (req, res) => {
 
 /* ---- staff accounts ---- */
 const zUser = z.object({
-  name: zName, email: zEmail, role: z.enum(['owner', 'manager', 'cashier', 'captain', 'kitchen']), outletIds: z.array(zId).max(200).default([]),
+  name: zName, loginId: zLoginId, role: z.enum(['owner', 'manager', 'cashier', 'captain', 'kitchen']), outletIds: z.array(zId).max(200).default([]),
   phone: zText(20).optional(), salary: zMoney.default(0), active: z.boolean().default(true), password: zPassword.optional(),
 });
 const guard = async (req, data, target) => {

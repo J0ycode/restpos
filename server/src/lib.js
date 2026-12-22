@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
+import { rateLimit } from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import { z } from 'zod';
@@ -44,6 +45,9 @@ export function parse(schema, data) {
   return fail(400, i.path.length ? `${field[0].toUpperCase()}${field.slice(1)}: ${i.message}` : i.message);
 }
 export const idParam = (req, key = 'id') => parse(zId, req.params[key]);
+
+/** For addresses that programs use with a secret key. Only refused requests count, so real traffic is never slowed. */
+export const badKeyLimit = () => rateLimit({ windowMs: 60000, limit: 120, skipSuccessfulRequests: true, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many failed requests. Try again in a minute.' } });
 
 /* ---- passwords and sessions ---- */
 export async function hashPassword(pw) {

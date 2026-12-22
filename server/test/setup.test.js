@@ -26,7 +26,7 @@ const download = async (role, path) => {
   const res = await fetch(base + path, { headers: headers(role, main._id) });
   return { text: new TextDecoder('utf-8', { ignoreBOM: true }).decode(await res.arrayBuffer()), type: res.headers.get('content-disposition') };
 };
-const idOf = async (role) => String((await M.User.findOne({ email: `${role}@demo.test` }))._id);
+const idOf = async (role) => String((await M.User.findOne({ loginId: role }))._id);
 const day = (n) => lib.istDate(new Date(Date.now() + n * 86400000));
 const at = (s) => new Date(`${s}+05:30`);
 
@@ -47,7 +47,7 @@ before(async () => {
   main = await M.Outlet.findOne({ code: 'IN' });
   second = await M.Outlet.findOne({ code: 'JN' });
   for (const role of ['owner', 'manager', 'cashier', 'captain', 'kitchen']) {
-    const r = await call(role, 'POST', '/login', { email: `${role}@demo.test`, password: PASSWORD });
+    const r = await call(role, 'POST', '/login', { loginId: role, password: PASSWORD });
     assert.equal(r.status, 200);
     jars[role] = r.cookie.split(';')[0];
   }

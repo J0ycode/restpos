@@ -28,7 +28,7 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}/api`;
   main = await M.Outlet.findOne({ code: 'IN' });
   naan = await M.Item.findOne({ outletId: main._id, code: 'BR02' });
-  for (const role of ['owner', 'manager', 'cashier']) jars[role] = (await call('nobody', 'POST', '/login', { email: `${role}@demo.test`, password: PASSWORD })).cookie.split(';')[0];
+  for (const role of ['owner', 'manager', 'cashier']) jars[role] = (await call('nobody', 'POST', '/login', { loginId: role, password: PASSWORD })).cookie.split(';')[0];
 });
 after(async () => {
   server?.closeAllConnections();

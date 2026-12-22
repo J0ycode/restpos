@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { AGGREGATORS, computeTotals } from '../../../shared/billing.js';
-import { allow, fail, parse, publish, requireOutlet, requireUser, validSignature, zId, zName, zText } from '../lib.js';
+import { allow, badKeyLimit, fail, parse, publish, requireOutlet, requireUser, validSignature, zId, zName, zText } from '../lib.js';
 import { AddonGroup, Category, Feedback, Item, ItemPhoto, Order, Outlet, Table } from '../models.js';
 import { allowOffers } from '../modules/guests.js';
 import { closedCategories } from '../modules/setup.js';
@@ -178,7 +178,7 @@ async function ingest(outlet, channel, body) {
   return (await guestOrder(outlet, { type: b.type, channel, choices, customer, externalId: b.externalId, prepaid: b.prepaid })).order;
 }
 const zChannel = z.enum(AGGREGATORS);
-r.post('/partners/:channel/:slug/orders', async (req, res) => {
+r.post('/partners/:channel/:slug/orders', badKeyLimit(), async (req, res) => {
   const channel = parse(zChannel, req.params.channel);
   const outlet = await Outlet.findOne({ slug: String(req.params.slug) }).select('+integrationSecret');
   // The platform name is signed too, so a Zomato order cannot be sent again as a Swiggy one.

@@ -43,7 +43,7 @@ before(async () => {
   items = await M.Item.find();
   tables = await M.Table.find();
   for (const role of ['owner', 'manager', 'cashier', 'captain', 'kitchen']) {
-    const r = await call(role, 'POST', '/login', { email: `${role}@demo.test`, password: PASSWORD });
+    const r = await call(role, 'POST', '/login', { loginId: role, password: PASSWORD });
     assert.equal(r.status, 200);
     assert.match(r.cookie, /HttpOnly; SameSite=Strict/);
     jars[role] = r.cookie.split(';')[0];
@@ -57,13 +57,13 @@ after(async () => {
 });
 
 test('sign-in, roles and outlet walls', async () => {
-  assert.equal((await call('x', 'POST', '/login', { email: 'owner@demo.test', password: 'wrong' })).status, 401);
-  assert.equal((await call('x', 'POST', '/login', { email: { $ne: '' }, password: 'wrong' })).status, 400);
+  assert.equal((await call('x', 'POST', '/login', { loginId: 'owner', password: 'wrong' })).status, 401);
+  assert.equal((await call('x', 'POST', '/login', { loginId: { $ne: '' }, password: 'wrong' })).status, 400);
   assert.equal((await call('x', 'GET', '/orders')).status, 401);
   assert.equal((await call('manager', 'GET', '/orders', null, { outlet: second._id })).status, 403);
   assert.equal((await call('captain', 'GET', '/reports/daily?from=2026-01-01&to=2026-01-02')).status, 403);
   assert.equal((await call('kitchen', 'POST', '/orders', order())).status, 403);
-  assert.equal((await call('manager', 'POST', '/staff', { name: 'X', email: 'x@demo.test', role: 'owner', password: PASSWORD, outletIds: [] })).status, 403);
+  assert.equal((await call('manager', 'POST', '/staff', { name: 'X', loginId: 'xavier', role: 'owner', password: PASSWORD, outletIds: [] })).status, 403);
   assert.ok(!JSON.stringify(await ok('owner', 'GET', '/staff')).includes('passwordHash'));
   assert.ok(!JSON.stringify(await ok('owner', 'GET', '/me')).includes('integrationSecret'));
 });
@@ -243,4 +243,24 @@ test('every report runs and agrees with the invoices', async () => {
   assert.equal(total('items'), total('categories'));
   assert.equal((await ok('manager', 'GET', '/dashboard')).now.sales, total('invoices'));
   assert.equal((await call('manager', 'GET', `/reports/constructor?from=${today}&to=${today}`)).status, 404);
+});
+
+test('login IDs replace emails, and old accounts keep working', async () => {
+  const { moveEmails } = await import('../src/services/login-ids.js');
+  const users = M.User.collection;
+  const { passwordHash } = await M.User.findOne({ loginId: 'cashier' }).select('+passwordHash');
+  const old = (email) => ({ name: email, email, role: 'cashier', active: true, outletIds: [], tokenVersion: 0, passwordHash });
+  await users.updateMany({}, [{ $set: { email: { $concat: ['$loginId', '@old.in'] } } }]);
+  await users.createIndex({ email: 1 }, { unique: true });
+  await users.insertMany([old('Asha.K+till@shop.in'), old('cashier@shop.in'), old('jo@shop.in')]);
+  await moveEmails();
+  await moveEmails();
+  assert.deepEqual((await users.find({ name: /shop\.in$/ }).sort({ name: 1 }).toArray()).map((u) => [u.loginId, u.email]), [['asha.ktill', undefined], ['cashier2', undefined], ['staffjo', undefined]]);
+  assert.ok(!(await users.indexes()).some((i) => i.name === 'email_1'));
+  assert.equal((await call('x', 'POST', '/login', { loginId: ' CASHIER2 ', password: PASSWORD })).status, 200);
+
+  const add = (loginId) => call('owner', 'POST', '/staff', { name: 'New person', loginId, role: 'owner', password: 'long-enough-1', outletIds: [] });
+  assert.equal((await add('a b')).status, 400);
+  assert.equal((await add('Cashier')).status, 409);
+  assert.equal((await add('Ravi1')).body.loginId, 'ravi1');
 });

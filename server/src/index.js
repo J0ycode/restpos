@@ -3,6 +3,7 @@ import { createApp } from './app.js';
 import { config } from './config.js';
 import { startJobs } from './jobs.js';
 import { closeStreams } from './lib.js';
+import { moveEmails } from './services/login-ids.js';
 
 for (let attempt = 1; ; attempt++) {
   try {
@@ -15,7 +16,8 @@ for (let attempt = 1; ; attempt++) {
 }
 if (process.env.NODE_ENV === 'production' && !config.cookieSecure) console.warn('COOKIE_SECURE is not true. Set it when the site runs on HTTPS, or sign-ins can be read on the network.');
 await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
-const server = createApp().listen(config.port, () => console.log(`Tablekart API on http://localhost:${config.port}`));
+await moveEmails();
+const server = createApp().listen(config.port, config.host, () => console.log(`Tablekart API on http://localhost:${config.port}`));
 const stopJobs = startJobs();
 const stop = () => {
   stopJobs();

@@ -51,7 +51,7 @@ before(async () => {
   tables = await M.Table.find();
   lines[0].itemId = item('BR02');
   for (const role of ['owner', 'manager', 'cashier', 'captain', 'kitchen']) {
-    const r = await call(role, 'POST', '/login', { email: `${role}@demo.test`, password: PASSWORD });
+    const r = await call(role, 'POST', '/login', { loginId: role, password: PASSWORD });
     jars[role] = r.cookie.split(';')[0];
   }
   hook = createServer(async (req, res) => {

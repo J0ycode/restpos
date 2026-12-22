@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { allow, audit, fail, idParam, parse, publish, token } from '../lib.js';
+import { allow, audit, badKeyLimit, fail, idParam, parse, publish, token } from '../lib.js';
 import { Order, Outlet } from '../models.js';
 import { repeatNote, testSlip } from '../services/escpos.js';
 import { logIn } from '../services/orders.js';
@@ -74,7 +74,8 @@ async function helperOutlet(req) {
   sawHelper(outlet._id);
   return outlet;
 }
-publicRouter.get('/print/jobs', async (req, res) => {
+const helperLimit = badKeyLimit();
+publicRouter.get('/print/jobs', helperLimit, async (req, res) => {
   const outlet = await helperOutlet(req);
   const now = Date.now();
   // A ticket that waited half an hour is no longer useful in the kitchen, so staff decide about it.
@@ -92,7 +93,7 @@ publicRouter.get('/print/jobs', async (req, res) => {
   }
   res.json(jobs);
 });
-publicRouter.post('/print/jobs/:id', async (req, res) => {
+publicRouter.post('/print/jobs/:id', helperLimit, async (req, res) => {
   const outlet = await helperOutlet(req);
   const b = parse(z.object({ ok: z.boolean(), begun: z.boolean().default(false), error: z.string().max(200).default('') }), req.body);
   const j = await PrintJob.findOne({ _id: idParam(req), outletId: outlet._id, status: 'sending' });

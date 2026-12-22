@@ -103,7 +103,7 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}/api`;
   main = await M.Outlet.findOne({ code: 'IN' });
   for (const i of await M.Item.find({ outletId: main._id })) items[i.code] = i;
-  for (const role of ['owner', 'manager', 'cashier', 'captain', 'kitchen']) jars[role] = (await call('nobody', 'POST', '/login', { email: `${role}@demo.test`, password: PASSWORD })).cookie.split(';')[0];
+  for (const role of ['owner', 'manager', 'cashier', 'captain', 'kitchen']) jars[role] = (await call('nobody', 'POST', '/login', { loginId: role, password: PASSWORD })).cookie.split(';')[0];
 });
 after(async () => {
   server?.closeAllConnections();
@@ -386,8 +386,8 @@ test('a full backup restores to the same data, and a damaged one is refused', as
 
 test('on a live site a short password only opens the change password screen', async () => {
   const { hashPassword } = await import('../src/lib.js');
-  await M.User.updateOne({ email: 'kitchen@demo.test' }, { passwordHash: await hashPassword('1234') });
-  const login = await call('nobody', 'POST', '/login', { email: 'kitchen@demo.test', password: '1234' });
+  await M.User.updateOne({ loginId: 'kitchen' }, { passwordHash: await hashPassword('1234') });
+  const login = await call('nobody', 'POST', '/login', { loginId: 'kitchen', password: '1234' });
   jars.weak = login.cookie.split(';')[0];
   assert.equal(login.body.mustChange, true);
   assert.equal((await ok('weak', 'GET', '/me')).mustChange, true);

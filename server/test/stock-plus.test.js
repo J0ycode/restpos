@@ -46,7 +46,7 @@ before(async () => {
   dairy = await M.Supplier.findOne({ name: 'City Dairy Supplies' });
   veg = await M.Supplier.findOne({ name: 'Morning Market Vegetables' });
   for (const role of ['owner', 'manager', 'cashier', 'kitchen']) {
-    const r = await call(role, 'POST', '/login', { email: `${role}@demo.test`, password: PASSWORD });
+    const r = await call(role, 'POST', '/login', { loginId: role, password: PASSWORD });
     jars[role] = r.cookie.split(';')[0];
   }
 });
@@ -178,6 +178,9 @@ test('prepared items carry cost and yield', async () => {
   assert.equal((await call('kitchen', 'POST', `/preps/${prep._id}/make`, { times: 1000, allowShort: true })).status, 403);
   await ok('kitchen', 'POST', `/preps/${prep._id}/make`, { times: 2, allowShort: true });
   near((await mat('Prep cream')).stock, -0.5);
+  let more = 0;
+  while (more < 10 && (await call('kitchen', 'POST', `/preps/${prep._id}/make`, { times: 0.5, allowShort: true })).status === 201) more += 1;
+  assert.ok(more < 10, 'small batches must reach the limit');
   const used = (await ok('manager', 'GET', `/reports/consumption?from=${today()}&to=${today()}`)).rows.find((x) => x.name === 'Prep tomato');
   assert.equal(used.cost, 0);
 });

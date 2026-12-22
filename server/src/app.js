@@ -14,7 +14,7 @@ import resources from './routes/resources.js';
 const names = readdirSync(new URL('./modules/', import.meta.url)).filter((f) => f.endsWith('.js')).sort();
 const modules = await Promise.all(names.map((f) => import(`./modules/${f}`)));
 
-const FIELD = { phone: 'phone number', code: 'code', name: 'name', email: 'email', slug: 'web address' };
+const FIELD = { phone: 'phone number', code: 'code', name: 'name', loginId: 'login ID', slug: 'web address' };
 
 export function createApp() {
   const app = express();

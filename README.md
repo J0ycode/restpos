@@ -13,8 +13,10 @@ npm run dev       # database, API on 4100, web on http://localhost:5174
 npm run seed      # in a second terminal, once: demo restaurant
 ```
 
-Sign in as `owner@demo.test`. The password is `SEED_PASSWORD` in `server/.env`.
-`manager@`, `cashier@`, `captain@` and `kitchen@demo.test` use the same one.
+Sign in with the login ID `owner`. The password is `SEED_PASSWORD` in `server/.env`.
+`manager`, `cashier`, `captain` and `kitchen` use the same one.
+
+In development only this computer can open the API. To try it from another device, set `HOST=0.0.0.0` in `server/.env`, and only on a network you trust.
 
 Run `npm test` for the tests.
 
@@ -28,7 +30,7 @@ docker compose --env-file live.env up -d --build
 docker compose --env-file live.env exec app node server/src/create-owner.js
 ```
 
-The last command asks for your restaurant and email, then prints your password once. HTTPS certificates are set up for you.
+The last command asks for your restaurant and a login ID, then prints your password once. HTTPS certificates are set up for you.
 
 - Do not seed the demo restaurant on a live site.
 - On a live site, a password under 10 letters only opens the screen that replaces it.

@@ -542,7 +542,7 @@ async function* list(cursor) {
 async function* backup(outlet) {
   const id = outlet._id;
   yield `{"app":"Tablekart","version":1,"exportedAt":${JSON.stringify(new Date())},\n"outlet":${JSON.stringify(withoutSecrets(await Outlet.findById(id).lean()))},\n"staff":`;
-  yield* list(User.find({ outletIds: id }, 'name email role phone salary active outletIds createdAt').lean().cursor());
+  yield* list(User.find({ outletIds: id }, 'name loginId role phone salary active outletIds createdAt').lean().cursor());
   yield ',\n"counters":';
   yield* list(Counter.find({ _id: { $regex: String(id) } }).lean().cursor());
   yield ',\n"records":{';
