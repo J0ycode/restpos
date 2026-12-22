@@ -1,0 +1,81 @@
+// Fills an EMPTY database with a demo restaurant. Refuses to touch one that already has data.
+import { fileURLToPath } from 'node:url';
+import mongoose from 'mongoose';
+import { config } from './config.js';
+import { hashPassword, istDate, token } from './lib.js';
+import * as M from './models.js';
+
+export async function seed(password) {
+  if (await M.Outlet.exists({})) throw new Error('The database already has data. Seed skipped.');
+  await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
+  const [main, second] = await M.Outlet.create([
+    { name: 'Neem Street Kitchen, Indiranagar', code: 'IN', slug: 'neem-indiranagar', address: '12 Neem Street, Indiranagar, Bengaluru', phone: '080 4000 1000', upiId: 'demo@example', footer: 'Thank you. See you again soon.', servicePct: 5, packagingFee: 2000, deliveryFee: 4000, markup: { pickup: 0, delivery: 5, aggregator: 20 }, stations: ['Kitchen', 'Tandoor', 'Bar'] },
+    { name: 'Neem Street Kitchen, Jayanagar', code: 'JN', slug: 'neem-jayanagar', address: '4 Lake Road, Jayanagar, Bengaluru', phone: '080 4000 2000', stations: ['Kitchen'] },
+  ]);
+  const outletId = main._id;
+  const passwordHash = await hashPassword(password);
+  await M.User.create([
+    ['Asha Rao', 'owner', 0, [main._id, second._id]], ['Dev Menon', 'manager', 4500000], ['Farah Khan', 'cashier', 2400000], ['Kiran Das', 'captain', 2000000], ['Tenzin Lama', 'kitchen', 2800000],
+  ].map(([name, role, salary, outletIds]) => ({ name, email: `${role}@demo.test`, role, salary, outletIds: outletIds || [main._id], passwordHash })));
+
+  const cats = await M.Category.create(['Starters', 'Tandoor', 'Mains', 'Breads', 'Rice', 'Desserts', 'Drinks'].map((name, sort) => ({ outletId, name, sort })));
+  const cat = (n) => cats.find((c) => c.name === n)._id;
+  const mats = await M.Material.create([
+    ['Paneer', 'kg', 12, 3, 38000, 'Dairy'], ['Chicken', 'kg', 18, 5, 24000, 'Meat'], ['Basmati rice', 'kg', 40, 10, 11000, 'Dry goods'], ['Wheat flour', 'kg', 30, 8, 4200, 'Dry goods'],
+    ['Butter', 'kg', 5, 2, 52000, 'Dairy'], ['Tomato', 'kg', 15, 5, 3500, 'Vegetables'], ['Onion', 'kg', 20, 5, 3000, 'Vegetables'], ['Milk', 'l', 14, 6, 5600, 'Dairy'], ['Black lentils', 'kg', 8, 2, 13000, 'Dry goods'],
+    ['Potato', 'kg', 3, 5, 2800, 'Vegetables'], ['Lime', 'pc', 90, 30, 400, 'Vegetables'], ['Water bottle', 'pc', 96, 24, 1200, 'Drinks'],
+  ].map(([name, unit, stock, minStock, avgCost, group]) => ({ outletId, name, unit, stock, minStock, avgCost, group })));
+  const rec = (o) => Object.entries(o).map(([n, qty]) => ({ materialId: mats.find((m) => m.name === n)._id, qty, variant: '' }));
+  const [spice, extras] = await M.AddonGroup.create([
+    { outletId, name: 'Spice level', min: 1, max: 1, options: [{ name: 'Mild', price: 0 }, { name: 'Medium', price: 0 }, { name: 'Hot', price: 0 }] },
+    { outletId, name: 'Extras', min: 0, max: 3, options: [{ name: 'Extra butter', price: 3000 }, { name: 'Extra gravy', price: 5000 }, { name: 'Onion salad', price: 2000 }] },
+  ]);
+  const dish = (code, name, c, price, diet, station, recipe, more = {}) => ({ outletId, code, name, categoryId: cat(c), price, diet, station, recipe: rec(recipe), taxRate: 5, hsn: '996331', ...more });
+  const half = (a, b) => ({ variants: [{ name: 'Half', price: a }, { name: 'Full', price: b }] });
+  await M.Item.create([
+    dish('ST01', 'Crisp corn kernels', 'Starters', 19000, 'veg', 'Kitchen', {}),
+    dish('ST02', 'Potato cumin bites', 'Starters', 17000, 'veg', 'Kitchen', { Potato: 0.2 }),
+    dish('ST03', 'Pepper chicken fry', 'Starters', 28000, 'nonveg', 'Kitchen', { Chicken: 0.2, Onion: 0.05 }),
+    dish('ST04', 'Masala omelette', 'Starters', 12000, 'egg', 'Kitchen', { Onion: 0.04 }),
+    dish('TN01', 'Paneer tikka', 'Tandoor', 27000, 'veg', 'Tandoor', { Paneer: 0.18, Onion: 0.05 }),
+    dish('TN02', 'Tandoori chicken', 'Tandoor', 26000, 'nonveg', 'Tandoor', { Chicken: 0.4 }, half(26000, 46000)),
+    dish('TN03', 'Charred broccoli', 'Tandoor', 25000, 'veg', 'Tandoor', {}),
+    dish('MN01', 'Paneer butter masala', 'Mains', 29000, 'veg', 'Kitchen', { Paneer: 0.16, Butter: 0.03, Tomato: 0.15 }, { addonGroupIds: [spice._id, extras._id] }),
+    dish('MN02', 'Butter chicken', 'Mains', 36000, 'nonveg', 'Kitchen', { Chicken: 0.22, Butter: 0.04, Tomato: 0.15 }, { addonGroupIds: [spice._id, extras._id] }),
+    dish('MN03', 'Slow-cooked black dal', 'Mains', 24000, 'veg', 'Kitchen', { 'Black lentils': 0.08, Butter: 0.02 }),
+    dish('MN04', 'Home-style egg curry', 'Mains', 22000, 'egg', 'Kitchen', { Tomato: 0.1, Onion: 0.08 }),
+    dish('BR01', 'Tandoori roti', 'Breads', 3000, 'veg', 'Tandoor', { 'Wheat flour': 0.06 }),
+    dish('BR02', 'Butter naan', 'Breads', 6000, 'veg', 'Tandoor', { 'Wheat flour': 0.09, Butter: 0.01 }),
+    dish('BR03', 'Garlic naan', 'Breads', 7000, 'veg', 'Tandoor', { 'Wheat flour': 0.09 }),
+    dish('RC01', 'Vegetable biryani', 'Rice', 24000, 'veg', 'Kitchen', { 'Basmati rice': 0.15 }),
+    dish('RC02', 'Chicken biryani', 'Rice', 32000, 'nonveg', 'Kitchen', { 'Basmati rice': 0.15, Chicken: 0.2 }),
+    dish('RC03', 'Jeera rice', 'Rice', 16000, 'veg', 'Kitchen', { 'Basmati rice': 0.14 }),
+    dish('DS01', 'Warm gulab jamun', 'Desserts', 11000, 'veg', 'Kitchen', { Milk: 0.1 }),
+    dish('DS02', 'Saffron kulfi', 'Desserts', 13000, 'veg', '', { Milk: 0.15 }),
+    dish('DR01', 'Fresh lime soda', 'Drinks', 9000, 'veg', 'Bar', { Lime: 1 }),
+    dish('DR02', 'Masala chai', 'Drinks', 5000, 'veg', 'Bar', { Milk: 0.1 }),
+    dish('DR03', 'Water bottle', 'Drinks', 3000, 'veg', '', { 'Water bottle': 1 }),
+  ]);
+  const t = (area, list) => list.map(([name, seats]) => ({ outletId, area, name, seats, token: token() }));
+  await M.Table.create([
+    ...t('Main hall', [['T1', 2], ['T2', 2], ['T3', 4], ['T4', 4], ['T5', 4], ['T6', 6], ['T7', 6], ['T8', 8]]),
+    ...t('Terrace', [['R1', 2], ['R2', 2], ['R3', 4], ['R4', 4]]), ...t('Family room', [['F1', 8], ['F2', 10]]),
+  ]);
+  await M.Coupon.create([{ outletId, code: 'WELCOME10', kind: 'percent', value: 10, minOrder: 50000, maxOff: 15000 }, { outletId, code: 'FLAT75', kind: 'flat', value: 7500, minOrder: 60000 }]);
+  await M.Supplier.create([{ outletId, name: 'City Dairy Supplies', phone: '9800000001' }, { outletId, name: 'Morning Market Vegetables', phone: '9800000002' }]);
+  await M.Customer.create({ outletId, name: 'Sample Guest', phone: '9800000010', points: 120 });
+  await M.Expense.create({ outletId, date: istDate(), category: 'Gas', amount: 180000, mode: 'upi', by: 'Dev Menon' });
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (!process.env.SEED_PASSWORD) throw new Error('SEED_PASSWORD is not set. Run "npm run setup" first.');
+  await mongoose.connect(config.mongoUrl, { serverSelectionTimeoutMS: 5000 });
+  try {
+    await seed(process.env.SEED_PASSWORD);
+    console.log('Demo data added. Sign in as owner@demo.test with SEED_PASSWORD from server/.env');
+  } catch (e) {
+    console.error(e.message);
+    process.exitCode = 1;
+  }
+  await mongoose.disconnect();
+}

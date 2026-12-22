@@ -1,0 +1,128 @@
+# Tablekart
+
+Restaurant billing and management for Indian restaurants. MongoDB, Express, React, Node.
+
+## Run it
+
+Needs Node 22 or later. A local MongoDB is downloaded and started for you.
+
+```
+npm install
+npm run setup     # creates server/.env with fresh secrets
+npm run dev       # database, API on 4100, web on http://localhost:5174
+npm run seed      # in a second terminal, once: demo restaurant
+```
+
+Sign in as `owner@demo.test`. The password is `SEED_PASSWORD` in `server/.env`.
+`manager@`, `cashier@`, `captain@` and `kitchen@demo.test` use the same one.
+
+Run `npm test` for the tests.
+
+## Go live
+
+You need a server with Docker, and a domain whose DNS points to it. Ports 80 and 443 must be open.
+
+```
+npm run setup:live -- pos.example.com            # makes live.env with a fresh secret
+docker compose --env-file live.env up -d --build
+docker compose --env-file live.env exec app node server/src/create-owner.js
+```
+
+The last command asks for your restaurant and email, then prints your password once. HTTPS certificates are set up for you.
+
+- Do not seed the demo restaurant on a live site.
+- On a live site, a password under 10 letters only opens the screen that replaces it.
+- Run one copy of the app. Live updates and rate limits are held in memory.
+- The database has no password, because it can be reached only by the app container. Do not open its port.
+- Without Docker: point `MONGO_URL` at a MongoDB replica set, set `NODE_ENV=production`, `COOKIE_SECURE=true`, `TRUST_PROXY=1` and `PUBLIC_URL`, then `npm run build` and `npm start` behind an HTTPS proxy. `npm run owner` makes the first account.
+
+The offline till needs HTTPS (or localhost) and the built app, because browsers only allow service workers there.
+
+## Reports to check with your accountant
+
+- **Day close** locks a day's figures. A locked day cannot be unlocked; later changes are shown beside it.
+- **GST working file** is a helper for your accountant, not a return ready to file.
+- **Tally export** has not been tested against a live Tally install. Try it on a copy of your company data first.
+
+## Install on phones and tills
+
+Open the site in Chrome or Edge, then choose Install the app from the menu under your name. On an iPhone, use Share, Add to Home Screen. It is the same web app in its own window, not an app store app.
+
+## Backups
+
+The server saves the whole database once a day, after 4 in the morning, to `BACKUP_DIR` (`.data/backups` by default), and keeps the last 14. Settings, Backup lists them. The files hold guest phone numbers and password hashes and are not encrypted, so copy them only to private storage. Do copy them: a backup on the same disk is lost with the disk.
+
+To restore, stop the app first, then:
+
+```
+npm run restore -- path/to/tablekart-2026-01-31.ndjson.gz            # into an empty database
+npm run restore -- path/to/tablekart-2026-01-31.ndjson.gz --replace  # saves the current data, then swaps it
+```
+
+With Docker:
+
+```
+docker compose --env-file live.env cp app:/backups ./backups         # copy backups off the server
+docker compose --env-file live.env stop app
+docker compose --env-file live.env run --rm app node server/src/restore.js /backups/tablekart-2026-01-31.ndjson.gz --replace
+docker compose --env-file live.env start app
+```
+
+## Network printers
+
+Settings, Printers. Kitchen tickets print by themselves at their station, and bills print on the bill printer. A web server cannot reach printers inside a restaurant, so `scripts/print-helper.js` runs on a computer there. Printers must accept plain ESC/POS on port 9100, as most 80 mm and 58 mm network printers do. They print English letters only: Hindi comes out as question marks. A ticket that waits over 30 minutes is not printed, and is listed under Settings.
+
+## Online payment (optional)
+
+Uses Razorpay payment links. In the Razorpay Dashboard, make an API key and set `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` in `server/.env` (or `live.env`). Start with test keys.
+
+Then add a webhook for the event `payment_link.paid` with the address `https://your-site/api/webhooks/razorpay`. Make up a long secret, and set the same one as `RAZORPAY_WEBHOOK_SECRET`. Without the webhook, the server asks Razorpay about open payments every 15 seconds.
+
+One Razorpay account is used for every outlet. The bill closes only when the amount received is exactly its total. Any other payment is listed under Cash for a manager to send back or keep.
+
+## WhatsApp Business (optional)
+
+Uses Meta's WhatsApp Cloud API. Set `WHATSAPP_TOKEN` (a permanent token), `WHATSAPP_PHONE_ID`, `WHATSAPP_LANG` (the language code of your templates) and `PUBLIC_URL`. Have these two templates approved in WhatsApp Manager and set their names:
+
+- `WHATSAPP_ORDER_TEMPLATE`, category Utility: `Hello {{1}}, your order from {{2}} {{3}}. See the details at {{4}} at any time.`
+- `WHATSAPP_OFFER_TEMPLATE`, category Marketing: `A message from {{1}}: {{2}} To stop these offers, open {{3}} at any time.`
+
+Order updates go only to website guests who tick the box. Staff can also send a bill from More, Send bill on WhatsApp: ask the guest first, because WhatsApp requires their agreement. Offers go only to customers who agreed to them. "Sent" means WhatsApp accepted the message, not that it was delivered. Meta charges for messages.
+
+## Automatic campaign messages (optional)
+
+Without these, campaigns give staff one WhatsApp link per customer. Set all three in `server/.env` to send through your own messaging service:
+
+- `CAMPAIGN_WEBHOOK_URL`: https address that receives each message
+- `CAMPAIGN_WEBHOOK_SECRET`: 16 characters or more. `X-Signature` is the hex HMAC-SHA256 of the raw body.
+- `PUBLIC_URL`: your site address, used for the link that stops offers
+
+The body is `{ id, to, outlet, text, sentAt }`. `id` stays the same on a retry, so ignore repeats. Only customers who agreed to offers are included.
+
+## How it works
+
+- Money is stored in integer paise. `shared/billing.js` is the only place totals are worked out.
+- Orders, stock, invoice numbers, points and cash change together in one transaction (`server/src/services/orders.js`).
+- Stock is used when a kitchen ticket is sent. Removing an item before cooking starts puts it back.
+- GST on Zomato and Swiggy orders is reported apart, as paid by the platform. Ask your accountant to confirm your own setup.
+
+## Delivery platform orders
+
+`POST /api/partners/{zomato|swiggy}/{outlet-slug}/orders`, header `X-Signature`: hex HMAC-SHA256 of the platform name, a dot and the raw body (for example `zomato.{"externalId":...}`), using the secret from Settings.
+
+```json
+{ "externalId": "A1", "type": "delivery", "prepaid": true,
+  "customer": { "name": "Guest" }, "items": [{ "code": "BR02", "qty": 2 }] }
+```
+
+## Guest pages
+
+The table QR menu, ordering website, order tracking and waitlist share the styles in `web/src/guest.css`. Their look, and the category pictures in `web/src/pages/guest/photos`, come from https://github.com/Ashlnexe/no3-hangout (commit 5de94c8). That repository has no licence, so get its author's permission before publishing these pages.
+
+Add dish photos under Menu, Items, Add photo. Each one is cropped to a square and stored in the database as a small JPEG. A dish without a photo shows a plain icon.
+
+A guest who orders from a table QR gets a private link. It shows only their own items until staff accept that order, so an old photo of the code does not reveal the table's bill.
+
+## Combos and thalis
+
+Add an item and fill in "Combo or thali" with its dishes. The bill shows one line at one price and one tax rate, which must be at least the highest rate among the dishes. Each dish goes to its own kitchen station and uses its own recipe. The combo is sold out when any dish in it is. Items with VAT cannot be part of a combo.

@@ -1,0 +1,13 @@
+import { dailyBackup } from './services/backups.js';
+import { checkLinks } from './services/razorpay.js';
+
+/** Work that repeats while the server runs. */
+export function startJobs() {
+  const every = (ms, fn) => {
+    const run = () => fn().catch((e) => console.error(`${fn.name}:`, e.message));
+    run();
+    return setInterval(run, ms);
+  };
+  const timers = [every(15000, checkLinks), every(10 * 60000, dailyBackup)];
+  return () => timers.forEach(clearInterval);
+}

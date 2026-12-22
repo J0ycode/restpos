@@ -1,0 +1,28 @@
+{
+  "name": "tablekart",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.js",
+    "setup:live": "node scripts/setup-live.js",
+    "db": "node server/src/dev-db.js",
+    "seed": "node server/src/seed.js",
+    "dev": "concurrently -k -n db,api,web \"npm run db\" \"npm run dev -w server\" \"npm run dev -w web\"",
+    "owner": "npm run owner -w server",
+    "restore": "npm run restore -w server --",
+    "printers": "node scripts/print-helper.js",
+    "build": "npm run build -w web",
+    "start": "npm start -w server",
+    "test": "npm test -w server"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}

@@ -1,0 +1,36 @@
+# The whole app on one server: database, app and HTTPS. See "Go live" in the README.
+services:
+  mongo:
+    image: mongo:8
+    # Transactions need a replica set. One member is enough. No port is opened to the outside.
+    command: ["--replSet", "tablekart", "--bind_ip_all"]
+    volumes: ["mongo:/data/db"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "try { rs.status() } catch { rs.initiate({ _id: 'tablekart', members: [{ _id: 0, host: 'mongo:27017' }] }) } if (!db.hello().isWritablePrimary) quit(1)"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+  app:
+    build: .
+    env_file: live.env
+    environment:
+      MONGO_URL: mongodb://mongo:27017/tablekart?replicaSet=tablekart
+      COOKIE_SECURE: "true"
+      TRUST_PROXY: "1"
+      PUBLIC_URL: https://${DOMAIN:?Set DOMAIN in live.env and start with --env-file live.env}
+      BACKUP_DIR: /backups
+    volumes: ["backups:/backups"]
+    depends_on: { mongo: { condition: service_healthy } }
+    restart: unless-stopped
+  caddy:
+    image: caddy:2-alpine
+    command: ["caddy", "reverse-proxy", "--from", "${DOMAIN}", "--to", "app:4100"]
+    ports: ["80:80", "443:443"]
+    volumes: ["caddy:/data"]
+    depends_on: { app: { condition: service_healthy } }
+    restart: unless-stopped
+volumes:
+  mongo:
+  backups:
+  caddy:
