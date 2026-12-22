@@ -26,15 +26,15 @@ export default function Orders() {
           <div className="cards">{[...list].sort((a, b) => b.needsAccept - a.needsAccept).map((o) => {
             const next = NEXT[o.type]?.[o.stage];
             return (
-              <article key={o._id} className={o.needsAccept ? 'card hot' : 'card'}>
+              <article key={o._id} className={o.needsAccept ? 'card order hot' : 'card order'}>
                 <div className="spread"><h2>{TYPES[o.type]} {orderName(o)}</h2><strong>{rupees(o.totals.total)}</strong></div>
-                <div className="row"><span className="tag">{CHANNELS[o.channel]}</span><span className={['paid', 'nocharge'].includes(o.status) ? 'tag ok' : 'tag gold'}>{STATUS[o.status] || o.status}</span>{o.type !== 'dinein' && !o.needsAccept && <span className="tag">{o.stage}</span>}<span className="mute">{clock(o.createdAt)}</span></div>
+                <div className="row"><span className={['paid', 'nocharge'].includes(o.status) ? 'tag ok' : 'tag gold'}>{STATUS[o.status] || o.status}</span>{o.type !== 'dinein' && !o.needsAccept && <span className="tag">{o.stage}</span>}<span className="mute">{CHANNELS[o.channel]}, {clock(o.createdAt)}</span></div>
                 <p>{o.lines.filter((l) => l.status !== 'void').map((l) => `${l.qty} × ${l.name}`).join(', ')}</p>
                 {(o.customer?.phone || o.customer?.name) && <p className="mute">{[o.customer.name, o.customer.phone, o.customer.address].filter(Boolean).join(' · ')}</p>}
                 {o.rider && <p>Rider: {o.rider}</p>}
                 <div className="row">
                   {o.needsAccept ? <><button type="button" className="primary" disabled={busy} onClick={() => go(o, 'accept', {}, 'Accepted')}>Accept</button><button type="button" className="danger" onClick={() => setAsk({ o, path: 'reject', title: 'Reject order', fields: [{ name: 'reason', label: 'Reason', required: true }] })}>Reject</button></>
-                    : next && <button type="button" className="primary" disabled={busy} onClick={() => (next[0] === 'dispatched' ? setAsk({ o, path: 'stage', body: { stage: 'dispatched' }, title: 'Send out for delivery', fields: [{ name: 'rider', label: 'Rider name and phone' }] }) : go(o, 'stage', { stage: next[0] }))}>{next[1]}</button>}
+                    : next && <button type="button" className="solid" disabled={busy} onClick={() => (next[0] === 'dispatched' ? setAsk({ o, path: 'stage', body: { stage: 'dispatched' }, title: 'Send out for delivery', fields: [{ name: 'rider', label: 'Rider name and phone' }] }) : go(o, 'stage', { stage: next[0] }))}>{next[1]}</button>}
                   <Link className="button" to={`/sell?order=${o._id}`}>Open</Link>
                 </div>
               </article>

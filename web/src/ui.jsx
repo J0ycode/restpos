@@ -11,6 +11,8 @@ export const toPaise = (v) => Math.round(Number(v || 0) * 100);
 export const today = (d = new Date()) => new Date(d.getTime() + 330 * 60000).toISOString().slice(0, 10);
 export const when = (d, opts = { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) => (d ? new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', ...opts }) : '');
 export const clock = (d) => when(d, { hour: 'numeric', minute: '2-digit' });
+/** A plain date such as 2026-12-22, as people read it. Anything else is left alone. */
+export const day = (d) => (/^\d{4}-\d\d-\d\d$/.test(d) ? when(`${d}T12:00:00+05:30`, { day: 'numeric', month: 'short', year: 'numeric' }) : d ?? '');
 export const TYPES = { dinein: 'Dine in', pickup: 'Pickup', delivery: 'Delivery' };
 export const CHANNELS = { pos: 'Counter', qr: 'Table QR', web: 'Website', zomato: 'Zomato', swiggy: 'Swiggy' };
 export const orderName = (o) => o.tableName || `#${o.number}`;

@@ -1,3 +1,4 @@
+import { CalendarClock } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useData } from '../api.js';
 import { Empty, Loading, Page, rupees, Table, today, when } from '../ui.jsx';
@@ -6,12 +7,13 @@ const Bars = ({ rows, label, value, text }) => {
   const max = Math.max(1, ...rows.map(value));
   return <div className="bars">{rows.map((r) => <div key={label(r)}><span>{label(r)}</span><i style={{ width: `${(value(r) / max) * 100}%` }} /><span>{text(r)}</span></div>)}</div>;
 };
+const Reminder = ({ children }) => <p className="notice info"><CalendarClock aria-hidden="true" /><span>{children}</span></p>;
 function CloseReminder() {
   const date = today(new Date(Date.now() - 86400000));
   const { data } = useData(`/insights/day-close?date=${date}`);
   if (!data) return null;
-  if (!data.locked && data.day.sales.orders > 0) return <div className="card"><p>Yesterday is not locked yet. <Link to={`/reports?view=close&date=${date}`}>Open day close</Link></p></div>;
-  if (data.changes.length) return <div className="card"><p>Yesterday’s figures changed after it was locked. <Link to={`/reports?view=close&date=${date}`}>See what changed</Link></p></div>;
+  if (!data.locked && data.day.sales.orders > 0) return <Reminder>Yesterday is not locked yet. <Link to={`/reports?view=close&date=${date}`}>Open day close</Link></Reminder>;
+  if (data.changes.length) return <Reminder>Yesterday’s figures changed after it was locked. <Link to={`/reports?view=close&date=${date}`}>See what changed</Link></Reminder>;
   return null;
 }
 export default function Dashboard() {

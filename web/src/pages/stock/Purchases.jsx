@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { post, useData } from '../../api.js';
-import { Dialog, Form, Loading, rupees, Table, today, useApp } from '../../ui.jsx';
+import { day, Dialog, Form, Loading, rupees, Table, today, useApp } from '../../ui.jsx';
 
 export default function Purchases() {
   const state = useData('/purchases');
@@ -11,7 +11,7 @@ export default function Purchases() {
   return (
     <>
       <div className="row"><button type="button" className="primary" disabled={!sup.data?.length || !mats.data?.length} onClick={() => setAdding(true)}>Record purchase</button>{sup.data && !sup.data.length && <span className="mute">Add a supplier first.</span>}</div>
-      <Loading state={state}>{(rows) => <Table rows={rows} empty="No purchases yet." cols={[{ label: 'Date', get: (p) => p.date }, { label: 'Supplier', get: (p) => p.supplierId?.name }, { label: 'Bill', get: (p) => p.billNo }, { label: 'Items', get: (p) => p.lines.map((l) => `${l.name} ${l.qty}`).join(', ') }, { label: 'Paid', num: true, get: (p) => rupees(p.paid) }, { label: 'Total', num: true, get: (p) => rupees(p.total) }]} />}</Loading>
+      <Loading state={state}>{(rows) => <Table rows={rows} empty="No purchases yet." cols={[{ label: 'Date', get: (p) => day(p.date) }, { label: 'Supplier', get: (p) => p.supplierId?.name }, { label: 'Bill', get: (p) => p.billNo }, { label: 'Items', get: (p) => p.lines.map((l) => `${l.name} ${l.qty}`).join(', ') }, { label: 'Paid', num: true, get: (p) => rupees(p.paid) }, { label: 'Total', num: true, get: (p) => rupees(p.total) }]} />}</Loading>
       {adding && <Dialog wide title="Record a purchase" onClose={() => setAdding(false)}>
         <Form value={{ date: today() }} onSubmit={async (v) => { await post('/stock-receipts', v); toast('Saved'); setAdding(false); state.reload(); }} fields={[
           { name: 'supplierId', label: 'Supplier', type: 'select', required: true, options: sup.data.map((s) => [s._id, s.name]) }, { name: 'date', label: 'Date', type: 'date', required: true },

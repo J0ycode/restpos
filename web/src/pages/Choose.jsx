@@ -21,7 +21,7 @@ export function Choose({ item, addons, markup, start = 1, onAdd, onClose }) {
   return (
     <Dialog title={item.name} onClose={onClose}>
       {item.variants?.length > 0 && <fieldset><legend>Size</legend>{item.variants.map((v) => <label className="check" key={v.name}><input type="radio" name="size" checked={v.name === variant} onChange={() => setVariant(v.name)} />{v.name} · {rupees(v.price)}</label>)}</fieldset>}
-      {groups.map((g) => <fieldset key={g._id}><legend>{g.name}{g.min > 0 ? ` (choose ${g.min})` : ''}</legend>{g.options.map((o) => <label className="check" key={o._id}><input type="checkbox" checked={picked.includes(o._id)} onChange={() => toggle(g, o._id)} />{o.name}{o.price > 0 && ` · ${rupees(o.price)}`}</label>)}</fieldset>)}
+      {groups.map((g) => <fieldset key={g._id}><legend>{g.name}{g.min > 0 ? ` (choose ${g.min})` : ''}</legend>{g.options.map((o) => <label className="check" key={o._id}><input type={g.min === 1 && g.max === 1 ? 'radio' : 'checkbox'} name={g._id} checked={picked.includes(o._id)} onChange={() => toggle(g, o._id)} />{o.name}{o.price > 0 && ` · ${rupees(o.price)}`}</label>)}</fieldset>)}
       <label className="field"><span>Note for the kitchen (optional)</span><input value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} /></label>
       <div className="spread"><Stepper qty={qty} onChange={(n) => setQty(Math.max(1, n))} name={item.name} />
         <button type="button" className="primary" disabled={!line} onClick={() => onAdd({ ...line, choice })}>{line ? `Add · ${rupees(line.unitPrice * qty)}` : problem}</button></div>

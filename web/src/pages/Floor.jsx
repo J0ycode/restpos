@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { patch, useData } from '../api.js';
 import { clock, Dialog, Loading, Page, rupees, useAct } from '../ui.jsx';
 
+const KEY = [['', 'Free'], ['booked', 'Booked'], ['open', 'Eating'], ['billed', 'Bill printed'], ['serve', 'Food to serve'], ['late', 'Guest order or late food']];
 const Chairs = ({ n, side }) => <div className={`chairs ${side}`} aria-hidden="true">{Array.from({ length: n }, (_, i) => <i key={i} />)}</div>;
 
 const minutes = (d) => Math.max(0, Math.floor((Date.now() - new Date(d)) / 60000));
@@ -42,7 +43,7 @@ export default function Floor() {
   // Until the orders are here every table would look free, and a tap would start a second order.
   const live = (orders.data || []).filter((o) => o.tableId && ['open', 'billed'].includes(o.status));
   return (
-    <Page title="Tables" actions={<><span className="tag">Free</span><span className="tag booked">Booked</span><span className="tag gold">Eating</span><span className="tag ok">Bill printed</span><span className="tag serve">Food to serve</span><span className="tag bad">Guest order or late food</span></>}>
+    <Page title="Tables" actions={<div className="legend">{KEY.map(([state, label]) => <span key={label} className={state}><i aria-hidden="true" />{label}</span>)}</div>}>
       <Loading state={tables.data && !orders.data ? orders : tables}>{(list) => (list.length ? [...new Set(list.map((t) => t.area))].map((area) => (
         <section key={area} className="form"><h2>{area}</h2><div className="floor">
           {list.filter((t) => t.area === area).map((t) => {

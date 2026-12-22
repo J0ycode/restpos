@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Printer } from 'lucide-react';
+import { Check, Circle, CircleCheck, Printer } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { post, useData } from '../../api.js';
 import { Loading, useAct, useApp, when } from '../../ui.jsx';
@@ -27,7 +27,7 @@ export default function Checklist({ onTab }) {
           return (
             <li key={key} className={done ? 'done' : ''}>
               <div className="page-head">
-                <span>{title} <span className={done ? 'tag ok' : 'tag'}>{done ? 'Done' : skipped ? 'Not needed' : 'To do'}</span><br /><small className="mute">{detail}</small></span>
+                <span className="step-name">{done ? <CircleCheck role="img" aria-label="Done" /> : <Circle role="img" aria-label={skipped ? 'Not needed' : 'To do'} />}<strong>{title}{skipped && !done && <> <span className="tag">Not needed</span></>}</strong><small className="mute">{detail}</small></span>
                 <span className="row">
                   {!done && to?.startsWith('/') && <Link className="button" to={to}>{label}</Link>}
                   {!done && to && !to.startsWith('/') && <button type="button" onClick={() => onTab(to)}>{label}</button>}

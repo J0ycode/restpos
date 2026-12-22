@@ -14,7 +14,7 @@ export default function Prepared() {
         cols={[
           { label: 'Prepared item', get: (p) => p.name }, { label: 'One batch makes', num: true, get: (p) => `${p.yieldQty} ${p.unit}` }, { label: 'From', get: (p) => p.inputs.map((i) => `${i.name} ${i.qty} ${i.unit}`).join(', ') },
           { label: 'Batch cost', num: true, get: (p) => rupees(p.cost) }, { label: 'Cost per unit', num: true, get: (p) => rupees(Math.round(p.cost / p.yieldQty)) }, { label: 'In stock', num: true, get: (p) => `${p.stock} ${p.unit}` }]}
-        actions={(p, reload) => <button type="button" className="primary" onClick={() => setMaking({ p, reload })}>Make</button>}
+        actions={(p, reload) => <button type="button" className="solid" onClick={() => setMaking({ p, reload })}>Make</button>}
         fields={[
           { name: 'materialId', label: 'Prepared item', type: 'select', required: true, options }, { name: 'yieldQty', label: 'One batch makes', type: 'number', required: true, hint: 'In the unit of the prepared item, after cooking' },
           { name: 'inputs', label: 'Raw materials for one batch', type: 'rows', add: 'Add material', initial: [{ materialId: '', qty: '' }], fields: [{ name: 'materialId', label: 'Material', type: 'select', required: true, options }, { name: 'qty', label: 'Quantity', type: 'number', required: true }] },

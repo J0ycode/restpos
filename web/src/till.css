@@ -10,7 +10,7 @@
 .pair-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; align-items: end; }
 
 .line > span:nth-child(2) { text-align: right; }
-.line .ghost { padding: 6px 8px; }
+.line .ghost { padding: 6px 8px; margin-right: -8px; font-size: .94rem; } .line .ghost:not(.bad-text) { color: var(--mute); }
 
 /* Tables where the kitchen is taking long */
 .tbl.soon > button { border-color: var(--chili); }

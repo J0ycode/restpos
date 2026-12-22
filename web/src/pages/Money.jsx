@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { post, useData } from '../api.js';
 import { PaymentsToCheck } from './PayOnline.jsx';
-import { Ask, Dialog, Loading, Page, Records, rupees, Table, Tabs, toPaise, today, useAct, useApp, when } from '../ui.jsx';
+import { Ask, day, Dialog, Loading, Page, Records, rupees, Table, Tabs, toPaise, today, useAct, useApp, when } from '../ui.jsx';
 
 export default function Money() {
   const { may } = useApp();
@@ -11,7 +11,7 @@ export default function Money() {
       <PaymentsToCheck />
       <Tabs value={tab} onChange={setTab} tabs={[['drawer', 'Cash drawer'], ['expenses', 'Expenses']]} />
       <div key={tab} className="form">{tab === 'drawer' ? <Drawer /> : <Records path="/expenses" noun="expense" canEdit={may('manager')} empty="No expenses yet. Pay cash expenses from the cash drawer tab."
-        cols={[{ label: 'Date', get: (e) => e.date }, { label: 'Category', get: (e) => e.category }, { label: 'Paid by', get: (e) => e.mode }, { label: 'Note', get: (e) => e.note }, { label: 'By', get: (e) => e.by }, { label: 'Amount', num: true, get: (e) => rupees(e.amount) }]}
+        cols={[{ label: 'Date', get: (e) => day(e.date) }, { label: 'Category', get: (e) => e.category }, { label: 'Paid by', get: (e) => ({ cash: 'Cash', upi: 'UPI', card: 'Card', bank: 'Bank transfer' }[e.mode] || e.mode) }, { label: 'Note', get: (e) => e.note }, { label: 'By', get: (e) => e.by }, { label: 'Amount', num: true, get: (e) => rupees(e.amount) }]}
         fields={[{ name: 'date', label: 'Date', type: 'date', required: true, initial: today() }, { name: 'category', label: 'Category', required: true }, { name: 'amount', label: 'Amount', type: 'money', required: true }, { name: 'mode', label: 'Paid by', type: 'select', required: true, options: [['upi', 'UPI'], ['card', 'Card'], ['bank', 'Bank transfer']] }, { name: 'note', label: 'Note' }]} />}</div>
     </Page>
   );
@@ -73,7 +73,7 @@ function Drawer() {
       {c ? <>
         <div className="stats">{'expectedCash' in c && <div className="card stat"><span>Should be in the drawer</span><b>{rupees(c.expectedCash)}</b></div>}<div className="card stat"><span>Opening cash</span><b>{rupees(c.openingCash)}</b></div><div className="card stat"><span>Opened by {c.openedBy}</span><b>{when(c.createdAt, { hour: 'numeric', minute: '2-digit' })}</b></div></div>
         <div className="row"><button type="button" className="primary" onClick={() => setAsk('close')}>Close the drawer</button><button type="button" onClick={() => setAsk('payout')}>Pay an expense in cash</button>{may('manager') && <button type="button" onClick={() => setAsk('move')}>Move cash</button>}</div>
-        {c.moves && <Table rows={c.moves} empty="No cash movements yet." cols={[{ label: 'When', get: (m) => when(m.createdAt) }, { label: 'What', get: (m) => m.kind }, { label: 'For', get: (m) => m.ref }, { label: 'By', get: (m) => m.by }, { label: 'Amount', num: true, get: (m) => rupees(m.amount) }]} />}
+        {c.moves && <Table rows={c.moves} empty="No cash movements yet." cols={[{ label: 'When', get: (m) => when(m.createdAt) }, { label: 'What', get: (m) => m.kind[0].toUpperCase() + m.kind.slice(1) }, { label: 'For', get: (m) => m.ref }, { label: 'By', get: (m) => m.by }, { label: 'Amount', num: true, get: (m) => rupees(m.amount) }]} />}
       </> : <div className="card"><p>The drawer is closed. Cash sales made now are not counted in any shift.</p><div><button type="button" className="primary" onClick={() => setAsk('open')}>Open the drawer</button></div></div>}
       <h2>Past shifts</h2>
       <Table rows={history} empty="No closed shifts yet." cols={[{ label: 'Opened', get: (r) => `${when(r.createdAt)} by ${r.openedBy}` }, { label: 'Closed', get: (r) => `${when(r.closedAt)} by ${r.closedBy}` }, { label: 'Expected', num: true, get: (r) => rupees(r.expectedCash) }, { label: 'Counted', num: true, get: (r) => rupees(r.countedCash) }, { label: 'Difference', num: true, get: (r) => <span className={r.countedCash < r.expectedCash ? 'bad-text' : ''}>{rupees(r.countedCash - r.expectedCash)}</span> }, { label: 'Notes counted', get: noteText }, { label: 'Note', get: (r) => r.note }]} />
