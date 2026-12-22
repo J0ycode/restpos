@@ -107,6 +107,7 @@ const guard = async (req, data, target) => {
   const high = ['owner', 'manager'];
   if (high.includes(data.role) || (target && high.includes(target.role))) fail(403, 'Only the owner can manage managers and owners');
   if ((data.outletIds || []).some((o) => !canUseOutlet(req.user, o))) fail(403, 'You do not have access to that outlet');
+  if (target && !target.outletIds.length) fail(403, 'This person has no outlet yet. Ask the owner.');
   if (target && !target.outletIds.every((o) => canUseOutlet(req.user, o))) fail(403, 'This person also works at another outlet. Ask the owner.');
 };
 r.get('/staff', requireUser, requireOutlet, allow('manager'), async (req, res) => {
@@ -130,6 +131,7 @@ r.patch('/staff/:id', requireUser, requireOutlet, allow('manager'), async (req, 
   const u = await User.findById(idParam(req));
   if (!u) fail(404, 'Staff member not found');
   await guard(req, data, u);
+  if ((data.outletIds || data.role) && (data.role || u.role) !== 'owner' && !(data.outletIds || u.outletIds).length) fail(400, 'Choose at least one outlet');
   const losesOwner = u.role === 'owner' && u.active && ((data.role && data.role !== 'owner') || data.active === false);
   if (losesOwner && (await User.countDocuments({ role: 'owner', active: true })) < 2) fail(409, 'There must be at least one owner');
   if (password) u.passwordHash = await hashPassword(password);

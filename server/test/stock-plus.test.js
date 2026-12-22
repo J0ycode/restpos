@@ -172,6 +172,7 @@ test('prepared items carry cost and yield', async () => {
   near((await mat('Prep tomato')).stock, 8);
   assert.deepEqual([(await mat('House gravy')).stock, (await mat('House gravy')).avgCost], [1.8, 10000]);
   assert.equal((await lotsOf(gravy))[0].left, 1.8);
+  assert.equal((await call('kitchen', 'POST', `/preps/${prep._id}/make`, { times: 1, made: 200 })).status, 403);
   assert.equal((await call('kitchen', 'POST', `/preps/${prep._id}/make`, { times: 2 })).status, 409);
   near((await mat('Prep tomato')).stock, 8);
   await ok('kitchen', 'POST', `/preps/${prep._id}/make`, { times: 2, allowShort: true });

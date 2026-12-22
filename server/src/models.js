@@ -85,7 +85,7 @@ const Line = new Schema({
 const orderSchema = S({
   outletId, clientId: String, guestKeys: { type: [String], default: undefined }, externalId: String, trackToken: { type: String, unique: true },
   // One link for each guest phone at a table. It shows the whole bill only once staff have accepted an order from it.
-  guestLinks: [{ _id: false, token: String, keys: [String], trusted: Boolean }],
+  guestLinks: [{ _id: false, token: String, keys: [String], trusted: Boolean, customer: { name: String, phone: String, address: String } }],
   number: Number,
   type: { type: String, enum: ['dinein', 'pickup', 'delivery'] },
   channel: { type: String, enum: ['pos', 'qr', 'web', 'zomato', 'swiggy'], default: 'pos' },

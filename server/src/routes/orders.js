@@ -322,10 +322,18 @@ r.post('/orders/:id/split', till, async (req, res) => {
     if (off > 0) {
       // Share the discount by value, so the two bills add up to what one bill would have been.
       const worth = (x) => x.lines.filter((l) => l.status !== 'void').reduce((a, l) => a + l.unitPrice * l.qty - lineOff(l), 0);
-      const [stay, go] = allocate(off, [worth(o), worth(created)]);
-      const { code, reason, by } = o.discount;
-      o.discount = { ...o.discount.toObject(), kind: 'flat', value: stay, minOrder: 0, maxOff: 0, approvedOff: stay };
-      created.discount = go ? { kind: 'flat', value: go, reason: reason || (code && `Coupon ${code}`), by, approvedOff: go } : undefined;
+      const share = (n) => allocate(n, [worth(o), worth(created)]);
+      const [stay, go] = share(off);
+      const { code, reason, by, kind, value, approvedOff, minOrder } = o.discount;
+      // Splitting approves nothing. Each bill keeps its part of what a manager approved, or of the coupon's own limits.
+      const least = share(minOrder || 0);
+      const approved = share(Math.min(approvedOff || 0, off));
+      const part = (amount, i) => {
+        if (approvedOff !== undefined) return { kind: 'flat', value: amount, approvedOff: approved[i] };
+        return kind === 'percent' && amount ? { kind, value, minOrder: least[i], maxOff: amount } : { kind: 'flat', value: amount, minOrder: least[i], maxOff: 0 };
+      };
+      o.discount = { ...o.discount.toObject(), ...part(stay, 0) };
+      created.discount = go ? { ...part(go, 1), reason: reason || (code && `Coupon ${code}`), by } : undefined;
     }
     recalc(created);
     await created.save({ session: s });
@@ -343,6 +351,7 @@ r.post('/orders/:id/reject', floor, async (req, res) => {
     if (o.lines.every((l) => ['requested', 'void'].includes(l.status))) await cancelOrder(o, reason, req.user, s);
     else {
       o.lines.filter((l) => l.status === 'requested').forEach((l) => Object.assign(l, { status: 'void', voidReason: reason, voidBy: req.user.name, voidedAt: new Date() }));
+      o.guestLinks.forEach((g) => { g.customer = undefined; });
       o.needsAccept = false;
     }
   }));

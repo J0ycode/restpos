@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { z } from 'zod';
-import { allow, audit, dayEnd, dayStart, fail, idParam, istDate, nextSeq, parse, publish, tx, zDate, zId, zMoney, zText, zPast } from '../lib.js';
+import { allow, audit, dayEnd, dayStart, fail, idParam, isManager, istDate, nextSeq, parse, publish, tx, zDate, zId, zMoney, zText, zPast } from '../lib.js';
 import { Item, Material, Purchase, StockMove, Supplier } from '../models.js';
 import { recipeFor } from '../services/combos.js';
 import { moveStock, round4 } from '../services/stock.js';
@@ -269,16 +269,20 @@ r.post('/preps/:id/make', kitchen, async (req, res) => {
     const inputs = prep.inputs.map((i) => ({ m: mats.get(key(i.materialId)), qty: round4(i.qty * b.times) }));
     const short = inputs.filter((i) => i.m.stock < i.qty);
     if (short.length && !b.allowShort) fail(409, `Not enough in stock: ${short.map((i) => `${i.m.name} (${i.m.stock} of ${i.qty} ${i.m.unit})`).join(', ')}`);
-    const made = b.made ?? round4(prep.yieldQty * b.times);
+    const expected = round4(prep.yieldQty * b.times);
+    const made = b.made ?? expected;
+    if (made > expected * 1.5 && !isManager(req.user)) fail(403, `This recipe makes about ${expected}. Ask a manager to record ${made}.`);
     // A batch moves cost from one material to another. Logged as transfers, so reports count it once, when the dish is sold.
     const move = { outletId: req.outletId, ref: `${BATCH}${mats.get(key(prep.materialId)).name}`, by: req.user.name };
     const cost = Math.round(inputs.reduce((a, i) => a + i.qty * i.m.avgCost, 0));
     for (const i of inputs) await moveStock({ ...move, materialId: i.m._id, qty: -i.qty, kind: 'transfer-out' }, s);
     const m = await moveStock({ ...move, materialId: prep.materialId, qty: made, rate: cost / made, expiry: b.expiry, kind: 'transfer-in' }, s);
-    return { name: m.name, unit: m.unit, stock: m.stock, made, cost, unitCost: Math.round(cost / made) };
+    const unusual = [made !== expected && `made ${made} ${m.unit}, recipe says ${expected}`, short.length && `not enough in stock: ${short.map((i) => i.m.name).join(', ')}`].filter(Boolean);
+    return { unusual, result: { name: m.name, unit: m.unit, stock: m.stock, made, cost, unitCost: Math.round(cost / made) } };
   });
+  if (out.unusual.length) await audit(req, 'Batch differs', `${out.result.name}: ${out.unusual.join('; ')}`);
   changed(req, '/materials', '/preps', '/stock-lots');
-  res.status(201).json(out);
+  res.status(201).json(out.result);
 });
 
 /* ---- expiry ---- */

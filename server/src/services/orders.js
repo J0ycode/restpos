@@ -152,7 +152,8 @@ export function checkDiscount(order, outlet, user = null) {
   // Item discounts were approved by a manager, so they do not count against the cashier's limit.
   const base = order.totals.subtotal - order.totals.itemOff;
   const pct = base ? (off / base) * 100 : 0;
-  if (pct > outlet.maxCashierDiscount + 0.01) fail(403, order.discount.approvedOff ? 'The order changed after the discount was approved. Ask a manager to approve it again.' : `Discounts above ${outlet.maxCashierDiscount}% need a manager`);
+  // A split shares the discount in whole paise, so one paisa over the limit is only rounding.
+  if (pct > outlet.maxCashierDiscount + 0.01 && off - (base * outlet.maxCashierDiscount) / 100 > 1) fail(403, order.discount.approvedOff ? 'The order changed after the discount was approved. Ask a manager to approve it again.' : `Discounts above ${outlet.maxCashierDiscount}% need a manager`);
 }
 
 /** Fixes the total and gives the invoice number. The order can still be reopened by a manager. */
@@ -290,7 +291,15 @@ export async function acceptOrder(order, outlet, by, session) {
   // Only what the guest asked for goes to the kitchen. Dishes staff are holding stay on hold.
   const asked = order.lines.filter((l) => l.status === 'requested');
   order.needsAccept = false;
-  order.guestLinks.forEach((g) => { if (asked.some((l) => l.via === g.token)) g.trusted = true; });
+  for (const g of order.guestLinks.filter((x) => asked.some((l) => l.via === x.token))) {
+    g.trusted = true;
+    if (g.customer?.phone && !order.customerId) {
+      const { name, phone, address } = g.customer;
+      order.customer = { name, phone, address };
+      order.customerId = (await findCustomer(outlet._id, order.customer, session, false))._id;
+    }
+    g.customer = undefined;
+  }
   await fireKot(order, by, session, asked);
   if (order.prepaid) {
     recalc(order);
@@ -316,19 +325,17 @@ export async function guestOrder(outlet, data) {
       o = await Order.findOne({ outletId: outlet._id, tableId, status: { $in: ACTIVE } }).session(session);
       if (o?.status === 'billed') fail(409, 'The bill for this table is ready. Please ask the staff to add more items.');
     }
-    if (o) {
-      o.lines.push(...lines);
-      if (customer?.phone && !o.customerId) {
-        o.customer = customer;
-        o.customerId = (await findCustomer(outlet._id, customer, session, false))._id;
-      }
-    } else o = await newOrder(outlet, { type, channel, tableId, customer, externalId, prepaid, lines, updates }, session);
+    const joined = Boolean(o);
+    if (o) o.lines.push(...lines);
+    else o = await newOrder(outlet, { type, channel, tableId, customer, externalId, prepaid, lines, updates }, session);
     if (key) o.guestKeys = [...(o.guestKeys || []), key];
     if (channel === 'qr') {
       // Anyone with a photo of the table code can order, so a new phone gets a link that shows only its own items.
       let link = o.guestLinks.find((g) => g.token === known);
       if (!link) link = o.guestLinks[o.guestLinks.push({ token: token(), keys: [], trusted: false }) - 1];
       if (key) link.keys.push(key);
+      // Someone else's open bill gets these details only when staff accept the items.
+      if (joined && customer?.phone && !o.customerId) link.customer = customer;
       o.lines.slice(-lines.length).forEach((l) => { l.via = link.token; });
       track = link.token;
     } else track = o.trackToken;

@@ -220,7 +220,7 @@ test('accepting a guest order leaves held dishes on hold, and an emptied order f
   assert.equal((await ok('cashier', 'POST', `/orders/${empty._id}/lines/${empty.lines[0]._id}/void`, { reason: 'Left' })).status, 'cancelled');
 });
 
-test('guest orders: one key makes one order, a later phone is kept, and a refused round says why', async () => {
+test('guest orders: one key makes one order, a later phone waits for staff, and a refused round says why', async () => {
   const water = await M.Item.findOne({ outletId: main._id, name: 'Water bottle' });
   const lines = [{ itemId: String(water._id), qty: 1 }];
   const web = { type: 'pickup', lines, customer: { name: 'Ila', phone: '9811100011' }, key: randomUUID() };
@@ -239,9 +239,54 @@ test('guest orders: one key makes one order, a later phone is kept, and a refuse
   await ok('guest', 'POST', url, again);
   const now = await M.Order.findById(o._id);
   assert.equal(now.lines.length, 2);
-  assert.equal(now.customer.phone, '9811100022');
-  assert.ok(now.customerId);
+  assert.ok(now.guestLinks.some((g) => g.customer?.phone === '9811100022'));
+  assert.equal(now.customerId, undefined);
   await ok('cashier', 'POST', `/orders/${o._id}/reject`, { reason: 'Finished for today' });
   assert.deepEqual((await ok('guest', 'GET', `/public/track/${track}`)).lines.map((l) => l.refused), [undefined, 'Finished for today']);
   assert.match((await call('guest', 'GET', '/public/track/abc')).body.error, /^This link is not valid/);
+});
+
+test('splitting a bill does not approve a bigger discount', async () => {
+  const two = () => ok('cashier', 'POST', '/orders', sale(10, { fire: false, lines: [{ itemId: String(naan._id), qty: 10 }, { itemId: String(naan._id), qty: 10, note: 'Second' }] }));
+  const half = (o) => ok('cashier', 'POST', `/orders/${o._id}/split`, { lines: [{ lineId: o.lines[1]._id, qty: 10 }] });
+  const cut = (o) => ok('cashier', 'POST', `/orders/${o._id}/lines/${o.lines[0]._id}/void`, { qty: 9, reason: 'Changed mind' });
+
+  let o = await two();
+  await ok('cashier', 'PATCH', `/orders/${o._id}`, { discount: { kind: 'percent', value: main.maxCashierDiscount } });
+  for (const bill of Object.values(await half(o))) {
+    await cut(bill);
+    assert.equal((await call('cashier', 'POST', `/orders/${bill._id}/bill`)).status, 403);
+  }
+
+  await M.Coupon.create({ outletId: main._id, code: 'SPLIT20', kind: 'percent', value: 20 });
+  o = await two();
+  await ok('cashier', 'PATCH', `/orders/${o._id}`, { couponCode: 'SPLIT20' });
+  for (const bill of Object.values(await half(o))) {
+    const { totals } = await cut(bill);
+    assert.equal(totals.discount, Math.round(totals.subtotal * 0.2));
+  }
+});
+
+test('a manager cannot take over an account that has no outlet', async () => {
+  const lost = await M.User.create({ name: 'Lost', email: 'lost@demo.test', role: 'cashier', outletIds: [], passwordHash: 'x' });
+  assert.equal((await call('manager', 'PATCH', `/staff/${lost._id}`, { outletIds: [String(main._id)], password: 'taken-over-123' })).status, 403);
+  await ok('owner', 'PATCH', `/staff/${lost._id}`, { outletIds: [String(main._id)] });
+  assert.equal((await call('owner', 'PATCH', `/staff/${lost._id}`, { outletIds: [] })).status, 400);
+});
+
+test('a guest at a table cannot put a customer on an open bill until staff accept', async () => {
+  const taken = await M.Order.distinct('tableId', { status: { $in: ['open', 'billed'] } });
+  const table = await M.Table.findOne({ outletId: main._id, _id: { $nin: taken } });
+  const o = await ok('cashier', 'POST', '/orders', sale(1, { type: 'dinein', tableId: String(table._id) }));
+  const ask = () => ok('nobody', 'POST', `/public/table/${table.token}/orders`, { lines: [{ itemId: String(naan._id), qty: 1 }], customer: { phone: '9855555555', name: 'Guest' }, key: randomUUID() });
+  const now = () => M.Order.findById(o._id).lean();
+  await ask();
+  assert.equal((await now()).customerId, undefined);
+  await ok('cashier', 'POST', `/orders/${o._id}/reject`, { reason: 'Not at the table' });
+  assert.equal((await now()).customerId, undefined);
+  assert.ok((await now()).guestLinks.every((g) => !g.customer?.phone));
+  await ask();
+  await ok('cashier', 'POST', `/orders/${o._id}/accept`);
+  assert.equal((await now()).customer.phone, '9855555555');
+  assert.ok((await now()).customerId);
 });
