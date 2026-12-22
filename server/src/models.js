@@ -103,6 +103,10 @@ const orderSchema = S({
   payments: [{ _id: false, mode: String, amount: Number, ref: String, gateway: String, at: Date, by: String }],
   tips: [{ _id: false, mode: String, amount: Number, at: Date, by: String }],
   refunds: [{ _id: false, mode: String, amount: Number, ref: String, reason: String, at: Date, by: String }],
+  // How a counter sale made without a connection reached the kitchen: on paper from the till, or unknown.
+  offline: { type: String, enum: ['paper', 'check'] },
+  // What each send contained, so a repeat after a lost reply is told apart from a changed one.
+  sentAs: String, rounds: { type: [{ _id: false, key: String, sentAs: String }], default: undefined },
   kotPrints: { type: [Number], default: undefined }, billPrints: { type: [String], default: undefined },
   // The guest asked for WhatsApp updates about this order.
   updates: Boolean,

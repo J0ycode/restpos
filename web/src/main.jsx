@@ -2,9 +2,10 @@ import '@fontsource-variable/anek-latin/wdth.css';
 import './style.css';
 import { Component, useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { PrintAlerts } from './PrintAlerts.jsx';
 import { Armchair, BookOpen, CalendarCheck, ChartColumn, ChevronsUpDown, ChefHat, CirclePlus, Clock3, CloudOff, Download, KeyRound, LayoutGrid, LogOut, Megaphone, Package, QrCode, ReceiptText, Settings2, Sun, UserRound, UsersRound, Wallet } from 'lucide-react';
 import { BrowserRouter, Navigate, NavLink, Outlet as Slot, Route, Routes, useLocation } from 'react-router-dom';
-import { dropSale, get, getOutlet, listen, outbox, post, sendSales, setOutlet, useData } from './api.js';
+import { dropSale, get, getOutlet, listen, outbox, ping, post, sendSales, setOutlet, useData } from './api.js';
 import { App, Ask, chime, clock, Dialog, rupees, useApp, useToasts } from './ui.jsx';
 import { PrintArea } from './print.jsx';
 import Dashboard from './pages/Dashboard.jsx';
@@ -80,7 +81,8 @@ function Shell() {
   const active = useData(may(...ALL) ? '/orders' : null);
   const waiting = active.data?.filter((o) => o.needsAccept).length || 0;
   useEffect(() => {
-    const net = () => { setOnline(navigator.onLine); if (navigator.onLine) sendSales(); };
+    const net = () => { if (navigator.onLine) { ping(); sendSales(); } else setOnline(false); };
+    const reach = (e) => { setOnline(e.detail && navigator.onLine); if (e.detail) sendSales(); };
     const sync = () => setBox(outbox());
     const ev = (e) => {
       if (e.detail.kind === 'incoming') toast(`New order: ${e.detail.label}`);
@@ -95,13 +97,13 @@ function Shell() {
       if (e.detail.kind === 'stopped') toast(`${e.detail.label} was cancelled. Stop cooking it.`, true, 15000);
     };
     window.addEventListener('online', net); window.addEventListener('offline', net);
-    window.addEventListener('tk:outbox', sync); window.addEventListener('tk:event', ev);
+    window.addEventListener('tk:reach', reach); window.addEventListener('tk:outbox', sync); window.addEventListener('tk:event', ev);
     const stop = listen();
     sendSales();
-    const timer = setInterval(sendSales, 20000);
+    const timer = setInterval(() => { ping(); sendSales(); }, 20000);
     return () => {
       window.removeEventListener('online', net); window.removeEventListener('offline', net);
-      window.removeEventListener('tk:outbox', sync); window.removeEventListener('tk:event', ev);
+      window.removeEventListener('tk:reach', reach); window.removeEventListener('tk:outbox', sync); window.removeEventListener('tk:event', ev);
       stop(); clearInterval(timer);
     };
   }, [toast]);
@@ -128,7 +130,8 @@ function Shell() {
       </nav>
       <div>
         <div role="status">{calls.map((c) => <div className="strip call" key={c.id}><strong>{c.label}</strong><span>{clock(c.at)}</span><button type="button" onClick={() => setCalls((l) => l.filter((x) => x.id !== c.id))}>Done</button></div>)}</div>
-        {!online && <div className="strip"><CloudOff aria-hidden="true" />No internet. Counter sales still work and will be sent when you are back online.</div>}
+        <PrintAlerts />
+        {!online && <div className="strip"><CloudOff aria-hidden="true" />No connection to the server. Counter sales still work. Take each printed ticket to the kitchen.</div>}
         {box.length > 0 && <div className={box.some((x) => x.error) ? 'strip bad' : 'strip'}>{box.length} offline {box.length === 1 ? 'sale' : 'sales'} waiting to be sent. <button type="button" onClick={() => setShowBox(true)}>View</button></div>}
         <Guard><Slot /></Guard>
       </div>
@@ -144,7 +147,9 @@ function Shell() {
 function Staff() {
   const [me, setMe] = useState(undefined);
   const [toast, toasts] = useToasts();
-  const [job, print] = useState(null);
+  // Printing waits its turn, so a bill never replaces the kitchen ticket before it.
+  const [jobs, setJobs] = useState([]);
+  const print = useCallback((job) => setJobs((l) => [...l, { id: crypto.randomUUID(), job }]), []);
   const accept = useCallback((data) => {
     if (data.outlets.length && !data.outlets.some((o) => o._id === getOutlet())) setOutlet(data.outlets[0]._id);
     setMe(data);
@@ -156,12 +161,12 @@ function Staff() {
     window.addEventListener('tk:signedout', out);
     return () => window.removeEventListener('tk:signedout', out);
   }, [refresh]);
-  const done = useCallback(() => print(null), []);
+  const done = useCallback((n) => setJobs((l) => l.slice(n)), []);
   const ctx = useMemo(() => me?.user && {
     ...me, outlet: me.outlets.find((o) => o._id === getOutlet()), toast, print, refresh,
     may: (...roles) => me.user.role === 'owner' || roles.includes(me.user.role),
     signOut: async () => { await post('/logout').catch(() => {}); localStorage.removeItem('tk.cache./me'); setMe(null); },
-  }, [me, toast, refresh]);
+  }, [me, toast, refresh, print]);
   if (me === undefined) return <p className="empty">Loading…</p>;
   if (me?.failed) return <div className="empty"><p>{me.failed}</p><button type="button" onClick={refresh}>Try again</button></div>;
   if (!me) return <Login onDone={accept} />;
@@ -178,7 +183,7 @@ function Staff() {
         </Route>
       </Routes>
       {toasts}
-      <PrintArea job={job} done={done} />
+      <PrintArea jobs={jobs} done={done} />
     </App.Provider>
   );
 }

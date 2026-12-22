@@ -4,10 +4,11 @@ import { allow, audit, fail, idParam, parse, publish, token } from '../lib.js';
 import { Order, Outlet } from '../models.js';
 import { repeatNote, testSlip } from '../services/escpos.js';
 import { logIn } from '../services/orders.js';
-import { addJob, BILLS, hashToken, helperRuns, helperSeenAt, printBill, PrintJob, printKot, sawHelper } from '../services/printing.js';
+import { addJob, BILLS, hashToken, helperRuns, helperSeenAt, printAlerts, printBill, PrintJob, printKot, sawHelper } from '../services/printing.js';
 
 const r = Router();
 const manager = allow('manager');
+const staff = allow('manager', 'cashier', 'captain', 'kitchen');
 const MAX_TRIES = 20;
 
 r.get('/print/status', manager, async (req, res) => {
@@ -16,6 +17,14 @@ r.get('/print/status', manager, async (req, res) => {
     PrintJob.countDocuments({ outletId: req.outletId, status: { $in: ['waiting', 'sending'] } }),
   ]);
   res.json({ on: helperRuns(req.outletId), seenAt: helperSeenAt(req.outletId), waiting, failed });
+});
+r.get('/print/alerts', staff, async (req, res) => res.json(await printAlerts(req.outletId)));
+r.post('/print/jobs/:id/clear', staff, async (req, res) => {
+  const j = await PrintJob.findOneAndUpdate({ _id: idParam(req), outletId: req.outletId, status: { $in: ['failed', 'waiting', 'sending'] } }, { status: 'cleared', clearedBy: req.user.name });
+  if (!j) fail(404, 'This has already printed or been cleared');
+  await logIn(undefined, req.outletId, req.user, 'Print alert cleared', `${j.label} (${j.name})`);
+  publish(req.outletId, 'data', { path: '/print' });
+  res.json({ ok: true });
 });
 r.post('/print/token', manager, async (req, res) => {
   const secret = token(24);
@@ -29,7 +38,7 @@ r.post('/printers/:id/test', manager, async (req, res) => {
   await addJob(req.outlet, p, { label: `Test page for ${p.name}`, data: testSlip(p.name, p.width) });
   res.json({ ok: true });
 });
-r.post('/print/jobs/:id/retry', manager, async (req, res) => {
+r.post('/print/jobs/:id/retry', staff, async (req, res) => {
   const j = await PrintJob.findOneAndUpdate({ _id: idParam(req), outletId: req.outletId, status: 'failed' }, { status: 'waiting', tries: 0, createdAt: new Date() });
   if (!j) fail(404, 'Nothing to print again');
   publish(req.outletId, 'data', { path: '/print' });
@@ -69,7 +78,8 @@ publicRouter.get('/print/jobs', async (req, res) => {
   const outlet = await helperOutlet(req);
   const now = Date.now();
   // A ticket that waited half an hour is no longer useful in the kitchen, so staff decide about it.
-  await PrintJob.updateMany({ outletId: outlet._id, status: 'waiting', createdAt: { $lt: new Date(now - 30 * 60000) } }, { status: 'failed', error: 'Waited too long' });
+  const old = await PrintJob.updateMany({ outletId: outlet._id, status: 'waiting', createdAt: { $lt: new Date(now - 30 * 60000) } }, { status: 'failed', error: 'Waited too long' });
+  if (old.modifiedCount) publish(outlet._id, 'data', { path: '/print' });
   const jobs = [];
   while (jobs.length < 10) {
     const j = await PrintJob.findOneAndUpdate(
@@ -93,7 +103,6 @@ publicRouter.post('/print/jobs/:id', async (req, res) => {
     j.status = j.tries >= MAX_TRIES ? 'failed' : 'waiting';
     j.maybe = j.maybe || b.begun;
     j.error = b.error;
-    if (j.tries === 2 || j.status === 'failed') publish(outlet._id, 'call', { label: `${j.label} not printed. Check the printer "${j.name}".` });
   }
   await j.save();
   publish(outlet._id, 'data', { path: '/print' });

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { allocate, lineOff } from '../../../shared/billing.js';
@@ -41,7 +42,13 @@ const zNew = z.object({
   type: z.enum(['dinein', 'pickup', 'delivery']), tableId: zOptId, covers: z.number().int().min(1).max(200).default(1),
   customer: zCustomer.nullish(), lines: z.array(zChoice).min(1).max(100), clientId: z.string().uuid(),
   fire: z.boolean().default(true), payments: zPayments.optional(), tip: zTip.optional(), placedAt: z.iso.datetime().optional(),
+  paperTicket: z.boolean().default(false),
 });
+const sentAs = (b) => createHash('sha256').update(JSON.stringify([b.fire, !!b.payments, b.lines.map((l) => [l.itemId, l.variant || '', [...(l.addons || [])].sort(), l.note || '', l.qty])])).digest('base64');
+/** The same send again is harmless. A changed one must not be taken for the first, or its new dishes would be lost. */
+const sameSend = (before, b) => {
+  if (before && before !== sentAs(b)) fail(412, 'Part of this order had already reached the server. Open it to check what is on it.');
+};
 r.post('/orders', floor, async (req, res) => {
   const b = parse(zNew, req.body);
   if (b.payments && !['owner', 'manager', 'cashier'].includes(req.user.role)) fail(403, 'Your role cannot take payments');
@@ -54,10 +61,14 @@ r.post('/orders', floor, async (req, res) => {
   if (b.type === 'delivery' && !b.customer?.address) fail(400, 'Add a delivery address');
   // The till retries after a dropped connection, so the same clientId must never bill twice.
   const existing = await Order.findOne({ outletId: req.outletId, clientId: b.clientId });
-  if (existing) return res.json(existing);
+  if (existing) {
+    sameSend(existing.sentAs, b);
+    return res.json(existing);
+  }
   const now = Date.now();
   const placed = b.placedAt ? new Date(b.placedAt) : new Date();
   if (placed > now + 300000 || placed < now - 7 * 86400000) fail(400, 'The time on this order is not valid. Check the clock on the till.');
+  const late = b.payments && now - placed > 120000;
   let order;
   try {
     order = await tx(async (session) => {
@@ -68,6 +79,7 @@ r.post('/orders', floor, async (req, res) => {
       const o = await newOrder(req.outlet, {
         type: b.type, channel: 'pos', tableId: b.type === 'dinein' ? b.tableId : null, covers: b.covers, customer: b.customer || undefined,
         clientId: b.clientId, lines, createdBy: req.user._id, staffName: req.user.name, placedAt: placed, createdAt: placed,
+        sentAs: sentAs(b), offline: b.paperTicket ? 'paper' : late ? 'check' : undefined,
       }, session);
       if (b.fire) await fireKot(o, req.user.name, session);
       if (b.payments) await settle(o, req.outlet, b.payments, req.user.name, session, placed, b.tip);
@@ -77,8 +89,9 @@ r.post('/orders', floor, async (req, res) => {
   } catch (e) {
     if (e.code !== 11000 || !/clientId/.test(e.message)) throw e;
     order = await Order.findOne({ outletId: req.outletId, clientId: b.clientId });
+    sameSend(order.sentAs, b);
   }
-  orderChanged(req.outlet, order, { late: !!b.payments && now - placed > 120000 });
+  orderChanged(req.outlet, order);
   return res.status(201).json(order);
 });
 
@@ -145,10 +158,14 @@ r.patch('/orders/:id', floor, async (req, res) => {
 });
 
 r.post('/orders/:id/lines', floor, async (req, res) => {
-  const b = parse(z.object({ lines: z.array(zChoice).min(1).max(100), fire: z.boolean().default(true) }), req.body);
+  const b = parse(z.object({ lines: z.array(zChoice).min(1).max(100), fire: z.boolean().default(true), key: z.string().uuid().optional() }), req.body);
   res.json(await withOrder(req.outlet, idParam(req), async (o, s) => {
+    const before = b.key && o.rounds?.find((x) => x.key === b.key);
+    if (before) return sameSend(before.sentAs, b);
+    if (b.key) o.rounds = [...(o.rounds || []), { key: b.key, sentAs: sentAs(b) }];
     o.lines.push(...(await buildLines(req.outlet, b.lines, { type: o.type, channel: o.channel }, s)));
     if (b.fire) await fireKot(o, req.user.name, s);
+    return undefined;
   }));
 });
 r.post('/orders/:id/fire', floor, async (req, res) => {
@@ -370,7 +387,7 @@ const COOKING = ['queued', 'preparing', 'ready'];
 r.get('/kitchen', allow('manager', 'kitchen', 'captain', 'cashier'), async (req, res) => {
   const orders = await Order.find(
     { outletId: req.outletId, 'lines.status': { $in: COOKING }, status: { $in: [...ACTIVE, 'paid', 'nocharge'] }, createdAt: { $gte: new Date(Date.now() - 2 * 86400000) } },
-    'number type channel tableName lines',
+    'number type channel tableName lines offline clientId createdAt',
   ).lean();
   const tickets = new Map();
   for (const o of orders) {
@@ -382,7 +399,7 @@ r.get('/kitchen', allow('manager', 'kitchen', 'captain', 'cashier'), async (req,
       for (const { _id, name, variant, qty, status, station, combo } of dishes) {
         const key = `${o._id}:${l.kotNo}:${station}`;
         if (!tickets.has(key)) {
-          tickets.set(key, { key, orderId: o._id, number: o.number, type: o.type, channel: o.channel, tableName: o.tableName, kotNo: l.kotNo, station, sentAt: l.sentAt, lines: [] });
+          tickets.set(key, { key, orderId: o._id, number: o.number, type: o.type, channel: o.channel, tableName: o.tableName, kotNo: l.kotNo, station, sentAt: l.sentAt, lines: [], ...(o.offline ? { offline: { how: o.offline, at: o.createdAt, ref: o.clientId?.slice(0, 8).toUpperCase() } } : {}) });
         }
         tickets.get(key).lines.push({ _id, name, variant, addons: l.addons, qty, note: l.note, status, combo });
       }

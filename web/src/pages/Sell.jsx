@@ -4,9 +4,9 @@ import { computeTotals, lastRound, lineOff, marked, priceLine, quickAdd } from '
 import { get, isOffline, patch, post, queueSale, useData } from '../api.js';
 import { waLink } from './guest/links.js';
 import { PayOnline } from './PayOnline.jsx';
-import { Bill, Kots, partNames, qrImage, upiLink } from '../print.jsx';
+import { Bill, Kots, newTickets, offlineTicket, partNames, qrImage, upiLink } from '../print.jsx';
 import { Ask, Diet, Empty, orderName, rupees, toPaise, TYPES, useAct, useApp } from '../ui.jsx';
-import { addDraft, Choose, needsChoice, Stepper, toChoices } from './Choose.jsx';
+import { addDraft, Choose, minusDraft, needsChoice, Stepper, toChoices } from './Choose.jsx';
 import { HeldDialog, KeysDialog, More, MoveDialog, Pay, SplitDialog } from './SellDialogs.jsx';
 import '../till.css';
 
@@ -15,6 +15,10 @@ const offLabel = (l) => (l.off?.kind === 'free' ? 'Complimentary' : `Discount âˆ
 
 // Items not sent yet, kept for each table or order while staff look at another screen.
 const parked = new Map();
+// What was in a send whose reply never came, by its id.
+const tries = new Map();
+// Orders as they were before a change whose reply never came. Its kitchen ticket may still have to print.
+const owed = new Map();
 
 export default function Sell() {
   const { outlet, toast, may, print, connections = {} } = useApp();
@@ -158,15 +162,65 @@ export default function Sell() {
     const qr = outlet.upiId && o.status === 'billed' ? await qrImage(upiLink(outlet, o.totals.total, o.invoiceNo)) : null;
     print(<Bill order={o} outlet={outlet} qr={qr} copy={copy} />);
   };
+  /** This till prints what a change sent to the kitchen, whichever button sent it. */
+  const ticket = async (before, after) => {
+    const kots = await newTickets(owed.get(after._id) || before, after, outlet);
+    owed.delete(after._id);
+    if (kots) print(kots);
+  };
+  /** Runs a change to the open order. When its reply is lost, the order is remembered until its ticket is out. */
+  const change = async (fn) => {
+    try {
+      return await fn();
+    } catch (e) {
+      if (isOffline(e) && order && !owed.has(order._id)) {
+        owed.set(order._id, order);
+        loaded.reload();
+      }
+      throw e;
+    }
+  };
+  // The change did arrive after all, so print what it sent.
+  useEffect(() => {
+    const before = order && owed.get(order._id);
+    if (before && order.lines.some((l) => l.kotNo && !before.lines.some((x) => x.kotNo === l.kotNo))) ticket(before, order);
+  }, [order]);
+  /** An earlier try did arrive, but its reply was lost and the items changed since. Show what arrived and keep only the rest. */
+  const carryOn = async (e) => {
+    if (e.status !== 412) {
+      // The server refused it, so nothing of this try is on the order.
+      if (!isOffline(e)) tries.delete(clientId);
+      throw e;
+    }
+    const got = order || (await get('/orders')).find((x) => x.clientId === clientId);
+    if (!got) throw e;
+    if (!order) await ticket(null, got);
+    const rest = minusDraft(draft, tries.get(clientId) || []);
+    tries.delete(clientId);
+    const next = crypto.randomUUID();
+    if (order) {
+      setDraft(rest);
+      setClientId(next);
+      loaded.reload();
+    } else {
+      if (rest.length) parked.set(`order=${got._id}`, { draft: rest, type, tableId, guest, covers, clientId: next });
+      setDraft([]);
+      nav(`/sell?order=${got._id}`, { replace: true });
+    }
+    throw new Error('Part of this order had already reached the kitchen. Check the order, then send what is left.');
+  };
   /** Save what is on the ticket and return the stored order. */
   const save = async (fire) => {
     if (fire) checkBig();
     let o = order;
+    if (draft.length && !tries.has(clientId)) tries.set(clientId, draft);
     if (!order) {
       try {
         o = await post('/orders', body({ fire }));
       } catch (e) {
         // Someone else opened this table first. Carry the items over to their order.
+        if (e.status === 412) await carryOn(e);
+        if (!isOffline(e)) tries.delete(clientId);
         const theirs = e.status === 409 && type === 'dinein' && (await get('/orders')).find((x) => x.tableId === tableId && x.status === 'open');
         if (!theirs) throw e;
         parked.set(`order=${theirs._id}`, { draft, type, tableId, guest, covers, clientId: crypto.randomUUID() });
@@ -175,16 +229,20 @@ export default function Sell() {
         throw new Error('This table was just opened by someone else. Your items are on that order now. Check them and send again.');
       }
     }
-    else if (draft.length) o = await post(`/orders/${order._id}/lines`, { lines: toChoices(draft), fire });
+    else if (draft.length) o = await post(`/orders/${order._id}/lines`, { lines: toChoices(draft), fire, key: clientId }).catch(carryOn);
     else if (fire) o = await post(`/orders/${order._id}/fire`);
+    tries.delete(clientId);
     setDraft([]);
     if (!order) nav(`/sell?order=${o._id}`, { replace: true });
-    else loaded.reload();
+    else {
+      setClientId(crypto.randomUUID());
+      loaded.reload();
+    }
+    if (fire) await ticket(order, o);
     return o;
   };
   const send = () => act(async () => {
-    const o = await save(true);
-    if (localStorage.getItem('tk.autokot') === '1') await printKot(o);
+    const o = await change(() => save(true));
     if (o.type === 'dinein') nav('/floor');
   }, 'Sent to the kitchen');
   const hold = () => act(async () => { await save(false); setOpen(null); nav('/sell'); }, 'Order on hold');
@@ -212,31 +270,41 @@ export default function Sell() {
     nav(`/sell?order=${o._id}`);
   };
   const onOrder = (fn, done) => act(async () => { const o = order && !draft.length ? order : await save(false); await fn(o); setOpen(null); loaded.reload(); }, done);
-  const bill = () => act(async () => { const o = draft.length || !order ? await save(true) : order; const b = await post(`/orders/${o._id}/bill`); loaded.reload(); await printBill(b); });
+  const bill = () => act(() => change(async () => { const o = draft.length || !order ? await save(true) : order; const b = await post(`/orders/${o._id}/bill`); loaded.reload(); await ticket(o, b); await printBill(b); }));
 
   const pay = async (payments, tip) => {
     const total = totals.total;
     if (order) {
-      const o = draft.length ? await save(true) : order;
-      const paid = await post(`/orders/${o._id}/settle`, { payments, tip });
+      const [o, paid] = await change(async () => {
+        const saved = draft.length ? await save(true) : order;
+        return [saved, await post(`/orders/${saved._id}/settle`, { payments, tip })];
+      });
       toast(`Paid ${rupees(paid.totals.total)}`);
+      await ticket(o, paid);
       await printBill(paid);
       nav(paid.type === 'dinein' ? '/floor' : '/sell');
       return;
     }
     checkBig();
     const sale = body({ fire: true, payments, tip });
+    if (!tries.has(clientId)) tries.set(clientId, draft);
     try {
       const paid = await post('/orders', sale);
       toast(`Paid ${rupees(paid.totals.total)}`);
+      await ticket(null, paid);
       await printBill(paid);
     } catch (e) {
-      if (!isOffline(e)) throw e;
+      if (!isOffline(e)) await carryOn(e);
       if (type === 'dinein') throw new Error('Table orders need a connection. Ring it up as pickup instead.');
-      queueSale(sale, total);
-      toast('Saved on this till. It will be sent when you are back online.');
-      print(<Bill slip={clientId.slice(0, 8).toUpperCase()} outlet={outlet} order={{ ...base, lines, totals, payments, tips: tip ? [tip] : [], customer: guest }} />);
+      const slip = clientId.slice(0, 8).toUpperCase();
+      // Nothing else can tell the kitchen now, so this till always prints the ticket.
+      const kot = offlineTicket({ lines, items: items.data || [], type, slip });
+      queueSale({ ...sale, paperTicket: !!kot }, total);
+      toast(kot ? 'Saved on this till. Take the printed ticket to the kitchen.' : 'Saved on this till. It will be sent when you are back online.', false, 10000);
+      if (kot) print(kot);
+      print(<Bill slip={slip} outlet={outlet} order={{ ...base, lines, totals, payments, tips: tip ? [tip] : [], customer: guest }} />);
     }
+    tries.delete(clientId);
     reset();
   };
 
@@ -322,7 +390,7 @@ export default function Sell() {
           {order?.tips?.map((t, i) => <div className="spread" key={i}><span>Tip by {t.mode}</span><span>{rupees(t.amount)}</span></div>)}
         </div>
         <div className="acts">
-          {order?.needsAccept && <><button type="button" className="primary" disabled={busy} onClick={() => act(async () => { await post(`/orders/${order._id}/accept`); loaded.reload(); }, 'Accepted')}>Accept items</button><button type="button" className="danger" onClick={() => setOpen('reject')}>Reject</button></>}
+          {order?.needsAccept && <><button type="button" className="primary" disabled={busy} onClick={() => act(async () => { await ticket(order, await change(() => post(`/orders/${order._id}/accept`))); loaded.reload(); }, 'Accepted')}>Accept items</button><button type="button" className="danger" onClick={() => setOpen('reject')}>Reject</button></>}
           {calm && <>
             <button type="button" className="primary full" disabled={!canSend} onClick={send}>Send to kitchen</button>
             {cashier && <button type="button" disabled={busy || !has} onClick={bill}>Print bill</button>}
@@ -360,7 +428,8 @@ export default function Sell() {
       {open === 'split' && <SplitDialog order={order} onClose={() => setOpen(null)} onDone={() => { setOpen(null); loaded.reload(); }} />}
       {ASKS[open] && <Ask {...ASKS[open]} fields={open === 'refund' && order?.payments?.some((p) => p.gateway) ? ASKS.refund.fields.map((f) => (f.name === 'mode' ? { ...f, options: [['gateway', 'Back to the online payment'], ...f.options] } : f)) : ASKS[open].fields} value={open === 'charges' ? { packaging: base.packaging, delivery: base.delivery } : ASKS[open].value} onClose={() => setOpen(null)} onSubmit={async (v) => {
         const o = order && !draft.length ? order : await save(false);
-        await ASKS[open].run(o, v);
+        const after = await change(() => ASKS[open].run(o, v));
+        if (after?.lines) await ticket(o, after);
         loaded.reload();
       }} />}
     </div>

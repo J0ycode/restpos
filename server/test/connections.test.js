@@ -257,17 +257,22 @@ test('staff send a bill on WhatsApp, and campaigns go out with a way to stop the
   assert.match(m[2], /^https:\/\/eat\.example\/guest\/stop\//);
 });
 
-test('tickets and bills reach the printers through the helper', async () => {
+test('tickets and bills reach the printers through the helper', async (t) => {
   const got = { kitchen: [], bar: [] };
+  const cut = [];
   const listen = async (name) => {
-    const srv = net.createServer((s) => { const parts = []; s.on('data', (d) => parts.push(d)); s.on('end', () => { got[name].push(Buffer.concat(parts).toString('latin1')); s.end(); }); });
+    const srv = net.createServer((s) => { const parts = []; s.on('data', (d) => parts.push(d)); s.on('end', () => { got[name].push(Buffer.concat(parts).toString('latin1')); s.end(); }); s.on('error', (e) => cut.push(`${name}: ${e.code}`)); });
     for (let port = 9150 + Math.floor(Math.random() * 40); ; port++) {
       if (await new Promise((r) => { srv.once('error', () => r(false)); srv.listen(port, '127.0.0.1', () => r(true)); })) return [srv, `127.0.0.1:${port}`];
     }
   };
   const [kitchen, kitchenAt] = await listen('kitchen');
   const [bar, barAt] = await listen('bar');
+  // A failed check must not leave these open, or the run never ends.
+  t.after(() => { kitchen.close(); bar.close(); });
   const save = (printers) => call('manager', 'PATCH', `/outlets/${main._id}`, { printers });
+  const early = await sell([line('MN03')]);
+  await M.Order.updateOne({ _id: early._id }, { 'lines.0.sentAt': new Date(Date.now() - 60000) });
   assert.equal((await save([{ name: 'Bad', host: '8.8.8.8', use: 'Kitchen' }])).status, 400);
   assert.equal((await save([{ name: 'Bad', host: '192.168.1.5:22', use: 'Kitchen' }])).status, 400);
   assert.equal((await save([{ name: 'Hot', host: kitchenAt, use: 'Kitchen' }, { name: 'Till', host: barAt, use: P.BILLS, width: 32 }])).status, 200);
@@ -275,8 +280,32 @@ test('tickets and bills reach the printers through the helper', async () => {
   const { secret } = await ok('manager', 'POST', '/print/token');
   const o = await sell([{ ...line('MN03', 2), note: 'No ghee' }, line('BR02')]);
   await until('the ticket waits', () => P.PrintJob.exists({ status: 'waiting' }));
-  const late = await sell([line('MN03')], { placedAt: new Date(Date.now() - 3600000).toISOString(), payments: [{ mode: 'cash', amount: (await ok('cashier', 'GET', `/orders/${(await billed())._id}`)).totals.total }] });
+  const lateSale = async (more) => sell([line('MN03')], { placedAt: new Date(Date.now() - 3600000).toISOString(), ...more, payments: [{ mode: 'cash', amount: (await ok('cashier', 'GET', `/orders/${(await billed())._id}`)).totals.total }] });
+  const late = await lateSale({ paperTicket: true });
+  const unsure = await lateSale();
   await until('the late ticket is recorded', () => P.PrintJob.exists({ label: `Kitchen ticket ${late.lines[0].kotNo} for #${late.number}`, status: 'done' }));
+
+  // Nothing has printed yet: one ticket waits for the helper, and staff must decide about the unmarked offline sale.
+  const alertFor = async (x) => (await ok('captain', 'GET', '/print/alerts')).find((a) => a.label.endsWith(` #${x.number}`));
+  const doubt = await until('staff are told', () => alertFor(unsure));
+  const waits = await alertFor(o);
+  assert.deepEqual([waits, doubt].map((a) => [a.failed, a.error]), [[false, 'The print helper is off'], [true, 'Sold offline. Ask the kitchen before printing it.']]);
+  assert.equal(await alertFor(late), undefined);
+  await ok('kitchen', 'POST', `/print/jobs/${doubt._id}/clear`);
+  assert.equal((await call('kitchen', 'POST', `/print/jobs/${doubt._id}/clear`)).status, 404);
+  assert.equal(await alertFor(unsure), undefined);
+  assert.ok(await alertFor(o));
+  assert.equal((await ok('kitchen', 'GET', '/kitchen')).find((t) => t.orderId === String(late._id)).offline.how, 'paper');
+
+  // A ticket lost between saving the order and queueing it is found again, once.
+  const lost = await sell([line('MN03')]);
+  const job = { label: `Kitchen ticket ${lost.lines[0].kotNo} for #${lost.number}` };
+  await until('its ticket waits', () => P.PrintJob.exists(job));
+  await P.PrintJob.deleteOne(job);
+  await Promise.all([P.findMissed(), P.findMissed()]);
+  assert.equal(await P.PrintJob.countDocuments(job), 1);
+  // An order from before the printers were set up stays off the paper.
+  assert.equal(await P.PrintJob.countDocuments({ label: `Kitchen ticket ${early.lines[0].kotNo} for #${early.number}` }), 0);
 
   const helper = spawn(process.execPath, [fileURLToPath(new URL('../../scripts/print-helper.js', import.meta.url))], { env: { ...process.env, TABLEKART_URL: base.replace('/api', ''), PRINT_KEY: secret }, stdio: 'ignore' });
   try {
@@ -303,6 +332,30 @@ test('tickets and bills reach the printers through the helper', async () => {
     bar.close();
     await ok('cashier', 'POST', `/orders/${o._id}/print-bill`);
     await until('the failure is noted', () => P.PrintJob.exists({ name: 'Till', tries: { $gte: 1 }, status: 'waiting' }));
+
+    // A printer that answers is asked for its paper first, so an empty one never counts as printed.
+    let paper = 0x72;
+    const smart = net.createServer((s) => {
+      const parts = [];
+      s.on('data', (d) => { parts.push(d); if (d.includes(Buffer.from([0x10, 4, 4]))) s.write(Buffer.from([0x12, paper])); });
+      s.on('end', () => { got.kitchen.push(Buffer.concat(parts).toString('latin1')); s.end(); });
+      // The helper hangs up on an empty printer. With paper in, it must let the ticket finish.
+      s.on('error', (e) => paper === 0x12 && cut.push(`smart: ${e.code}`));
+    });
+    t.after(() => smart.close());
+    let port = 9100;
+    while (!(await new Promise((r) => { smart.once('error', () => r(false)); smart.listen(port, '127.0.0.1', () => r(true)); }))) port += 1;
+    await save([{ name: 'Smart', host: `127.0.0.1:${port}`, use: 'Kitchen' }]);
+    const dry = await sell([line('MN03')]);
+    const printed = () => got.kitchen.filter((t) => t.includes(`#${dry.number}\n`));
+    await until('the empty printer is noticed', () => P.PrintJob.exists({ name: 'Smart', tries: { $gte: 1 }, error: 'The printer is out of paper' }));
+    assert.equal(printed().length, 0);
+    paper = 0x12;
+    await until('it prints once there is paper', () => printed().length === 1);
+    await save([]);
+    await P.PrintJob.updateMany({ name: 'Till', status: { $in: ['waiting', 'sending'] } }, { status: 'cleared' });
+    await until('the helper has nothing left', async () => !(await P.PrintJob.exists({ status: { $in: ['waiting', 'sending'] } })));
+    assert.deepEqual(cut, []);
   } finally {
     helper.kill();
     kitchen.close();

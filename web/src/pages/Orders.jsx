@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { post, useData } from '../api.js';
-import { Ask, CHANNELS, clock, Empty, Loading, orderName, Page, rupees, Table, Tabs, today, TYPES, useAct } from '../ui.jsx';
+import { newTickets } from '../print.jsx';
+import { Ask, CHANNELS, clock, Empty, Loading, orderName, Page, rupees, Table, Tabs, today, TYPES, useAct, useApp } from '../ui.jsx';
 
 const STATUS = { nocharge: 'no charge' };
 const NEXT = { pickup: { preparing: ['ready', 'Mark ready'], ready: ['delivered', 'Handed over'] }, delivery: { preparing: ['ready', 'Mark ready'], ready: ['dispatched', 'Send out'], dispatched: ['delivered', 'Delivered'] } };
@@ -12,8 +13,14 @@ export default function Orders() {
   const [q, setQ] = useState('');
   const [ask, setAsk] = useState(null);
   const [act, busy] = useAct();
+  const { outlet, print } = useApp();
   const state = useData(tab === 'active' ? '/orders' : `/orders?scope=history&date=${date}`);
-  const go = (o, path, body, done) => act(async () => { await post(`/orders/${o._id}/${path}`, body); state.reload(); }, done);
+  const go = (o, path, body, done) => act(async () => {
+    const after = await post(`/orders/${o._id}/${path}`, body);
+    state.reload();
+    const kots = after.lines && (await newTickets(o, after, outlet));
+    if (kots) print(kots);
+  }, done);
   return (
     <Page title="Orders" actions={<Link className="button primary" to="/sell">New order</Link>}>
       <Tabs tabs={[['active', 'Active'], ['history', 'All orders by day']]} value={tab} onChange={setTab} />

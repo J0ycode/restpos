@@ -27,6 +27,7 @@
 /* Tables with a booking coming up */
 .tag.booked { background: #e8dcf7; color: #47246f; } .tbl.booked > button { border: 2px dashed #7a4bb0; background: #f6f0fc; } .tbl .who { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .tbl > button > span { max-width: 100%; }
+.kot-note { padding: 8px 12px; background: #cfe3fb; color: #123a6b; font-weight: 600; }
 /* Kitchen totals */
 .to-cook { margin-bottom: 14px; padding: 10px 14px; border: 1px solid #31493f; border-radius: 10px; } .to-cook h2 { font-size: 1rem; margin: 0 0 8px; color: #a9bdb2; }
 .to-cook ul { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 0; padding: 0; } .to-cook li { padding: 5px 12px; border-radius: 8px; background: #1b3329; font-size: 1.1rem; } .to-cook b { font-size: 1.3rem; font-variant-numeric: tabular-nums; }

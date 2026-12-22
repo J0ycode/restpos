@@ -54,4 +54,9 @@ export function addDraft(draft, line) {
   if (i < 0) return [...draft, line];
   return draft.map((l, j) => (j === i ? { ...l, qty: l.qty + line.qty } : l));
 }
+/** What is left of a draft after taking away the dishes that already went. */
+export function minusDraft(draft, gone) {
+  const key = (l) => JSON.stringify([l.choice.itemId, l.choice.variant, [...(l.choice.addons || [])].sort(), l.choice.note || '']);
+  return draft.map((l) => ({ ...l, qty: l.qty - gone.filter((x) => key(x) === key(l)).reduce((a, x) => a + x.qty, 0) })).filter((l) => l.qty > 0);
+}
 export const toChoices = (draft) => draft.map((l) => ({ ...l.choice, qty: l.qty }));

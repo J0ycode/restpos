@@ -21,9 +21,9 @@ export function recalc(order) {
 /** Things that follow an order, such as printers and payment pages. They run after it is saved and never hold it up. */
 const followers = [];
 export const onOrderChange = (fn) => followers.push(fn);
-export function orderChanged(outlet, order, how) {
+export function orderChanged(outlet, order) {
   publish(outlet._id, 'order', { id: String(order._id) });
-  for (const fn of followers) fn(outlet, order, how).catch((e) => console.error('After an order changed:', e.message));
+  for (const fn of followers) fn(outlet, order).catch((e) => console.error('After an order changed:', e.message));
 }
 
 /** Load an order, change it and save it as one transaction. */

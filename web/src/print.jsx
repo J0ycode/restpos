@@ -1,21 +1,22 @@
 import QRCode from 'qrcode';
-import { useEffect } from 'react';
+import { Fragment, useEffect } from 'react';
 import { lineOff } from '../../shared/billing.js';
+import { post } from './api.js';
 import { clock, orderName, rupees, TYPES, when } from './ui.jsx';
 
 export const upiLink = (outlet, amount, note) => `upi://pay?${new URLSearchParams({ pa: outlet.upiId, pn: outlet.name.slice(0, 40), am: (amount / 100).toFixed(2), cu: 'INR', tn: note })}`;
 export const qrImage = (text) => QRCode.toDataURL(text, { margin: 1, width: 320 });
 
-export function PrintArea({ job, done }) {
+export function PrintArea({ jobs, done }) {
   useEffect(() => {
-    if (!job) return undefined;
+    if (!jobs.length) return undefined;
     const t = setTimeout(() => {
       window.print();
-      done();
+      done(jobs.length);
     }, 80);
     return () => clearTimeout(t);
-  }, [job, done]);
-  return <div className="print-area">{job}</div>;
+  }, [jobs, done]);
+  return <div className="print-area">{jobs.map((j) => <Fragment key={j.id}>{j.job}</Fragment>)}</div>;
 }
 const Pair = ({ a, b, strong }) => <div className={strong ? 'pair strong' : 'pair'}><span>{a}</span><span>{b}</span></div>;
 
@@ -55,15 +56,42 @@ export function Bill({ order: o, outlet, qr, slip, copy }) {
   );
 }
 export const partNames = (l) => l.parts.map((p) => `${p.qty} × ${[p.name, p.variant].filter(Boolean).join(' ')}`).join(', ');
-export function Kots({ order, kotNo, copy, skip = [] }) {
+export function Kots({ order, kotNo, copy, offline, skip = [] }) {
   const mine = order.lines.filter((l) => l.kotNo === kotNo && l.status !== 'void')
     .flatMap((l) => (l.parts?.length ? l.parts.map((p, i) => ({ ...p, _id: `${l._id}:${i}`, qty: p.qty * l.qty, combo: l.name, addons: l.addons, note: l.note, sentAt: l.sentAt })) : [l]))
     .filter((l) => l.station && !skip.includes(l.station));
   return [...new Set(mine.map((l) => l.station))].map((st) => (
     <section className="slip kot" key={st}>
-      <h1>{st}</h1>{copy && <h2>Duplicate. Do not cook again.</h2>}<Pair strong a={`KOT ${kotNo}`} b={orderName(order)} /><Pair a={TYPES[order.type]} b={`Sent ${clock(mine[0].sentAt)}`} />
+      <h1>{st}</h1>{copy && <h2>Duplicate. Do not cook again.</h2>}{offline && <h2>No connection. Cook from this ticket.</h2>}<Pair strong a={`KOT ${kotNo}`} b={orderName(order)} /><Pair a={TYPES[order.type]} b={`Sent ${clock(mine[0].sentAt)}`} />
       {mine.filter((l) => l.station === st).map((l) => <div key={l._id} className="kot-line"><b>{l.qty} × {l.name} {l.variant}</b>{l.combo && <div>Part of {l.combo}</div>}{l.addons.length > 0 && <div>{l.addons.map((a) => a.name).join(', ')}</div>}{l.note && <div>Note: {l.note}</div>}</div>)}
     </section>
   ));
+}
+const stationsOf = (lines) => lines.filter((l) => l.status !== 'void').flatMap((l) => (l.parts?.length ? l.parts : [l])).map((l) => l.station).filter(Boolean);
+
+/** Kitchen tickets that this change sent and nothing has printed yet, when this till prints them. Otherwise null. */
+export async function newTickets(before, after, outlet) {
+  if (localStorage.getItem('tk.autokot') !== '1') return null;
+  const direct = (outlet.printers || []).map((p) => p.use);
+  const had = new Set(before?.lines.map((l) => l.kotNo));
+  const out = [];
+  for (const kotNo of new Set(after.lines.map((l) => l.kotNo).filter((n) => n && !had.has(n)))) {
+    if (stationsOf(after.lines.filter((l) => l.kotNo === kotNo)).every((s) => direct.includes(s))) continue;
+    // The kitchen still needs its ticket if this check cannot be made.
+    const { again } = await post(`/orders/${after._id}/kot-print`, { kotNo }).catch(() => ({ again: false }));
+    if (!again) out.push(<Kots key={kotNo} order={after} kotNo={kotNo} skip={direct} />);
+  }
+  return out.length ? out : null;
+}
+/** The kitchen ticket for a sale made without a connection, or null when nothing needs cooking. */
+export function offlineTicket({ lines, items, type, slip }) {
+  const sentAt = new Date();
+  const full = lines.map((l, i) => {
+    const combo = items.find((x) => x._id === l.itemId)?.combo || [];
+    const parts = combo.map((p) => ({ ...items.find((x) => x._id === p.itemId), ...p })).map((p) => ({ name: p.name, variant: p.variant, qty: p.qty, station: p.station }));
+    return { ...l, _id: i, kotNo: slip, sentAt, parts };
+  });
+  if (!stationsOf(full).length) return null;
+  return <Kots order={{ type, tableName: 'Offline sale', lines: full }} kotNo={slip} offline />;
 }
 export const TableCodes = ({ codes, outlet }) => codes.map((c) => <section className="slip code" key={c.name}><h1>{outlet.name}</h1><img src={c.qr} alt="" /><h1>{c.name}</h1><p>Scan to see the menu and order</p></section>);

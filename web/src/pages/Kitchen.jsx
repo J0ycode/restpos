@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { post, useData } from '../api.js';
-import { CHANNELS, chime, Dialog, Empty, Loading, SearchBox, Tabs, TYPES, useAct, useApp } from '../ui.jsx';
+import { CHANNELS, chime, clock, Dialog, Empty, Loading, SearchBox, Tabs, TYPES, useAct, useApp } from '../ui.jsx';
 
 const NEXT = { queued: 'preparing', preparing: 'ready', ready: 'served' };
 const SAY = { queued: '', preparing: 'Cooking', ready: 'Ready' };
@@ -61,6 +61,7 @@ export default function Kitchen() {
           return (
             <article key={t.key} className={`kot-card ${done ? '' : mins >= 20 ? 'late' : mins >= 10 ? 'soon' : ''}`}>
               <header><div className="spread"><h2>{t.tableName || `#${t.number}`}</h2><strong>{mins} min</strong></div><div className="spread"><span>{TYPES[t.type]}{t.channel !== 'pos' && ` · ${CHANNELS[t.channel]}`}</span><span>KOT {t.kotNo} · {t.station || 'Nothing to cook'}</span></div></header>
+              {t.offline && <p className="kot-note">Sold offline at {clock(t.offline.at)}. {t.offline.how === 'paper' ? `A paper ticket ${t.offline.ref} was printed. Do not cook it twice.` : 'Check that it was not cooked already.'}</p>}
               {t.lines.map((l) => <button type="button" key={l._id} className={`kot-item ${l.status}`} disabled={!cook || busy} onClick={() => move(t, [l], NEXT[l.status])}><strong>{l.qty}×</strong><span>{l.name} {l.variant}<small>{[l.combo && `Part of ${l.combo}`, ...l.addons.map((a) => a.name)].filter(Boolean).join(', ')}</small>{l.note && <em>{l.note}</em>}{SAY[l.status] && <small><strong>{SAY[l.status]}</strong></small>}</span></button>)}
               {cook && <button type="button" className="primary" disabled={busy} onClick={() => move(t, t.lines, done ? 'served' : 'ready')}>{done ? 'All served' : 'All ready'}</button>}
               {cook && done && t.station && <button type="button" className="ghost" disabled={busy} onClick={() => move(t, t.lines, 'preparing')}>Not ready yet</button>}

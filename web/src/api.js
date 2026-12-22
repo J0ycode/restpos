@@ -18,21 +18,36 @@ export const isOffline = (e) => e?.status === 0;
 // These are enough to keep selling when the connection drops.
 const KEEP = ['/me', '/items', '/categories', '/addons', '/tables'];
 
+/* Whether the server answers. Wi-Fi can be fine while the server or the internet beyond it is not. */
+let reachable = true;
+const setReachable = (yes) => {
+  if (yes === reachable) return;
+  reachable = yes;
+  window.dispatchEvent(new CustomEvent('tk:reach', { detail: yes }));
+};
+export const ping = () => fetch('/api/health', { signal: AbortSignal.timeout(8000) }).then((r) => setReachable(r.ok), () => setReachable(false));
+// A connection that hangs is as good as none. Selling must not wait for it.
+const hurry = (method, path) => (path.startsWith('/orders') || (method === 'GET' && KEEP.includes(path)) ? AbortSignal.timeout(10000) : undefined);
+
 export async function api(method, path, body) {
   const key = `tk.cache.${path === '/me' ? '' : outletId}${path}`;
   const keep = method === 'GET' && KEEP.includes(path);
   let res;
   try {
     res = await fetch(`/api${path}`, {
-      method, headers: { 'Content-Type': 'application/json', 'x-outlet': outletId }, body: body === undefined ? undefined : JSON.stringify(body),
+      method, headers: { 'Content-Type': 'application/json', 'x-outlet': outletId }, body: body === undefined ? undefined : JSON.stringify(body), signal: hurry(method, path),
     });
     if ([502, 503, 504].includes(res.status)) throw new Error('unreachable');
+    setReachable(true);
   } catch {
+    setReachable(false);
     const saved = keep && localStorage.getItem(key);
     if (saved) return JSON.parse(saved);
     throw new ApiError(0, 'No connection to the server');
   }
-  const data = await res.json().catch(() => ({}));
+  const data = await res.json().catch(() => (res.ok ? null : {}));
+  // The connection dropped halfway through the reply, so nobody knows what it said.
+  if (data === null) throw new ApiError(0, 'No connection to the server');
   if (!res.ok) {
     if (res.status === 401 && path !== '/login') window.dispatchEvent(new Event('tk:signedout'));
     throw new ApiError(res.status, data.error || 'Something went wrong');
@@ -57,6 +72,7 @@ export function listen() {
       if (opened) window.dispatchEvent(new CustomEvent('tk:event', { detail: { kind: 'all' } }));
       opened = true;
     };
+    es.onerror = ping;
     es.onmessage = (m) => window.dispatchEvent(new CustomEvent('tk:event', { detail: JSON.parse(m.data) }));
   };
   // Browsers allow about six connections to a site, so a page that is left must give its one back.

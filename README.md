@@ -70,7 +70,11 @@ docker compose --env-file live.env start app
 
 ## Network printers
 
-Settings, Printers. Kitchen tickets print by themselves at their station, and bills print on the bill printer. A web server cannot reach printers inside a restaurant, so `scripts/print-helper.js` runs on a computer there. Printers must accept plain ESC/POS on port 9100, as most 80 mm and 58 mm network printers do. They print English letters only: Hindi comes out as question marks. A ticket that waits over 30 minutes is not printed, and is listed under Settings.
+Settings, Printers. Kitchen tickets print by themselves at their station, and bills print on the bill printer. A web server cannot reach printers inside a restaurant, so `scripts/print-helper.js` runs on a computer there. Printers must accept plain ESC/POS on port 9100, as most 80 mm and 58 mm network printers do. They print English letters only: Hindi comes out as question marks. Copy the helper there again after an update.
+
+A ticket or bill that does not print shows at the top of every staff screen until it prints or someone clears it. Clearing is recorded. A ticket that waits over 30 minutes is not printed until someone asks for it. The helper checks for paper first, but some printers do not answer that check, and then an empty printer can still count as printed.
+
+Without a connection, a counter sale prints its kitchen ticket on the till's own printer. Table orders need a connection.
 
 ## Online payment (optional)
 

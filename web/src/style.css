@@ -157,6 +157,7 @@ fieldset { border: 1px solid var(--line); border-radius: var(--r); padding: 8px 
 .tag.serve { background: #cfe3fb; color: #123a6b; } .tbl.serve > button { background: #dcebfd; border-color: #3b78c4; color: #123a6b; } .tbl.serve i { background: #8db4e2; }
 input[type=checkbox]:focus-visible, input[type=radio]:focus-visible { outline: 3px solid var(--leaf-3); outline-offset: 2px; }
 .kitchen .empty { color: #a9bdb2; }
+.strip.bad button { margin-left: auto; } .strip.bad strong { font-weight: 650; }
 .strip.call { border-bottom: 1px solid #e3c98d; } .strip.call button { margin-left: auto; }
 .step button { min-height: 40px; width: 40px; }
 @media (pointer: coarse) {

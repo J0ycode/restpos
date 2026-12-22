@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import mongoose from 'mongoose';
 import { istDate, publish } from '../lib.js';
+import { Order, Outlet } from '../models.js';
 import { billSlip, kotSlip, ticketLines } from './escpos.js';
 import { onOrderChange } from './orders.js';
 
@@ -9,7 +10,7 @@ const Id = Schema.Types.ObjectId;
 export const BILLS = '*bills';
 const jobSchema = new Schema({
   outletId: { type: Id, required: true }, key: String, name: String, host: String, label: String, data: Buffer,
-  status: { type: String, enum: ['waiting', 'sending', 'done', 'failed'], default: 'waiting' }, tries: { type: Number, default: 0 },
+  status: { type: String, enum: ['waiting', 'sending', 'done', 'failed', 'cleared'], default: 'waiting' }, clearedBy: String, tries: { type: Number, default: 0 },
   maybe: Boolean, sentAt: Date, error: String, createdAt: { type: Date, default: Date.now, expires: 3 * 86400 },
 });
 // One kitchen ticket is one job, even when several people save the order at the same moment.
@@ -24,24 +25,33 @@ export const sawHelper = (outletId) => seen.set(String(outletId), Date.now());
 export const helperSeenAt = (outletId) => seen.get(String(outletId)) || null;
 export const helperRuns = (outletId) => Date.now() - (helperSeenAt(outletId) || 0) < 30000;
 
-export async function addJob(outlet, printer, { key, label, data, status = 'waiting' }) {
+export async function addJob(outlet, printer, { key, label, data, status = 'waiting', error }) {
   try {
-    await PrintJob.create({ outletId: outlet._id, key, name: printer.name, host: printer.host, label, data, status });
+    await PrintJob.create({ outletId: outlet._id, key, name: printer.name, host: printer.host, label, data, status, error });
   } catch (e) {
     if (e.code === 11000) return;
     throw e;
   }
-  if (status === 'waiting' && !helperRuns(outlet._id)) publish(outlet._id, 'call', { label: `${label} not printed. The print helper is off.` });
+  if (status === 'failed' || !helperRuns(outlet._id)) publish(outlet._id, 'data', { path: '/print' });
+}
+/** Everything that has not come out of a printer when it should have. It stays here until it prints or someone clears it. */
+export async function printAlerts(outletId) {
+  const on = helperRuns(outletId);
+  const stuck = on ? { $or: [{ tries: { $gte: 2 } }, { createdAt: { $lt: new Date(Date.now() - 60000) } }] } : {};
+  const jobs = await PrintJob.find({ outletId, $or: [{ status: 'failed' }, { status: { $in: ['waiting', 'sending'] }, ...stuck }] }, 'name label error status createdAt').sort({ createdAt: 1 }).limit(100).lean();
+  return jobs.map(({ status, error, ...j }) => ({ ...j, failed: status === 'failed', error: status !== 'failed' && !on ? 'The print helper is off' : error || 'The printer is not answering' }));
 }
 const nameOf = (o) => o.tableName || `#${o.number}`;
 
-export async function printKot(outlet, order, kotNo, { copy = false, status } = {}) {
+export async function printKot(outlet, order, kotNo, { copy = false, status, error } = {}) {
   const lines = ticketLines(order, kotNo);
   for (const station of new Set(lines.map((l) => l.station))) {
     for (const p of outlet.printers.filter((x) => x.use === station)) {
+      // A printer added just now must not print food that was sent before it was there.
+      if (!copy && p._id.getTimestamp() > lines[0].sentAt) continue;
       // Ticket numbers start again each day, and stay with the food when orders are merged or split.
       const key = copy ? undefined : `kot:${istDate(lines[0].sentAt)}:${kotNo}:${station}:${p._id}`;
-      await addJob(outlet, p, { key, status, label: `Kitchen ticket ${kotNo} for ${nameOf(order)}`, data: kotSlip(order, kotNo, station, { width: p.width, copy }) });
+      await addJob(outlet, p, { key, status, error, label: `Kitchen ticket ${kotNo} for ${nameOf(order)}`, data: kotSlip(order, kotNo, station, { width: p.width, copy }) });
     }
   }
 }
@@ -53,10 +63,22 @@ export async function printBill(outlet, order, copy) {
   }
 }
 
-/** New kitchen tickets print by themselves. A sale made offline was cooked long ago, so its ticket is only recorded. */
-onOrderChange(async (outlet, order, { late } = {}) => {
+// The till printed a paper ticket for a sale made offline. If it did not say so, staff decide, because the food may be long gone.
+const OFFLINE = { paper: { status: 'done' }, check: { status: 'failed', error: 'Sold offline. Ask the kitchen before printing it.' } };
+
+/** New kitchen tickets print by themselves. Doing this twice is safe, because each ticket has its own key. */
+async function printNew(outlet, order) {
   if (!outlet.printers?.some((p) => p.use !== BILLS)) return;
   const since = Date.now() - 10 * 60000;
   const fresh = new Set(order.lines.filter((l) => l.kotNo && l.sentAt >= since && l.status !== 'void').map((l) => l.kotNo));
-  for (const kotNo of fresh) await printKot(outlet, order, kotNo, { status: late ? 'done' : undefined });
-});
+  for (const kotNo of fresh) await printKot(outlet, order, kotNo, OFFLINE[order.offline]);
+}
+onOrderChange(printNew);
+
+/** Finds tickets that were saved but never queued, such as when the server stopped at that moment. */
+export async function findMissed() {
+  for (const outlet of await Outlet.find({ 'printers.0': { $exists: true } })) {
+    const since = new Date(Date.now() - 10 * 60000);
+    for (const order of await Order.find({ outletId: outlet._id, 'lines.sentAt': { $gte: since } })) await printNew(outlet, order);
+  }
+}

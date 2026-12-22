@@ -28,6 +28,42 @@ async function ask(method, path, body) {
   if (!res.ok) throw new Error(data.error || `The server answered ${res.status}`);
   return data;
 }
+/**
+ * Asks the printer whether it can print. A closed connection alone would count a ticket as printed with no paper in.
+ * Some printers never answer this, and then the ticket is sent as usual.
+ */
+const ASK_STATUS = Buffer.from([0x10, 4, 2, 0x10, 4, 4]);
+// Printers that gave no answer, and when. They are not asked again for a while, so a rush does not wait on each ticket.
+const silent = new Map();
+const problemOf = (socket, host) => new Promise((resolve) => {
+  if (Date.now() - (silent.get(host) ?? -Infinity) < 10 * 60000) {
+    socket.resume();
+    resolve('');
+    return;
+  }
+  let got = [];
+  const finish = () => {
+    clearTimeout(timer);
+    socket.off('data', read);
+    socket.resume();
+    const [state, paper] = got;
+    if (paper === undefined) {
+      silent.set(host, Date.now());
+      return resolve('');
+    }
+    silent.delete(host);
+    if (state & 0x04) return resolve('The printer cover is open');
+    if (state & 0x20 || paper & 0x60) return resolve('The printer is out of paper');
+    return resolve(state & 0x40 ? 'The printer reports an error' : '');
+  };
+  const read = (d) => {
+    got = [...got, ...[...d].filter((b) => (b & 0x93) === 0x12)];
+    if (got.length >= 2) finish();
+  };
+  const timer = setTimeout(finish, 600);
+  socket.on('data', read);
+  socket.write(ASK_STATUS);
+});
 function print(job) {
   const [host, port = '9100'] = job.host.split(':');
   // Only printers on this network, whatever the server asks for.
@@ -38,9 +74,13 @@ function print(job) {
     const done = (r) => { socket.destroy(); resolve(r); };
     socket.setTimeout(8000, () => done({ ok: false, begun, error: 'The printer did not answer' }));
     socket.on('error', (e) => done({ ok: false, begun, error: e.code || e.message }));
-    socket.on('connect', () => { begun = true; socket.end(Buffer.from(job.data, 'base64')); });
-    socket.on('close', (bad) => !bad && done({ ok: true }));
-    socket.resume();
+    socket.on('connect', async () => {
+      const problem = await problemOf(socket, job.host);
+      if (problem) return done({ ok: false, begun, error: problem });
+      begun = true;
+      return socket.end(Buffer.from(job.data, 'base64'));
+    });
+    socket.on('close', (bad) => !bad && done(begun ? { ok: true } : { ok: false, begun, error: 'The printer closed the connection' }));
   });
 }
 async function report(job, result) {

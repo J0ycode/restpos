@@ -217,3 +217,20 @@ test('covers can change while the table is open; held orders are listed', async 
   assert.equal(o.covers, 5);
   assert.equal((await call('captain', 'PATCH', `/orders/${o._id}`, { covers: 0 })).status, 400);
 });
+
+test('sending again after a lost reply never doubles or drops dishes', async () => {
+  const first = order({ type: 'dinein', tableId: String(tables.find((t) => t.name === 'R2')._id) });
+  await M.Order.updateMany({ tableId: first.tableId, status: { $in: ['open', 'billed'] } }, { status: 'cancelled' });
+  const o = await ok('captain', 'POST', '/orders', first);
+  assert.equal((await ok('captain', 'POST', '/orders', first))._id, o._id);
+  const changed = await call('captain', 'POST', '/orders', { ...first, lines: [...first.lines, { itemId: item('DR01'), qty: 1 }] });
+  assert.equal(changed.status, 412);
+
+  const round = { key: randomUUID(), lines: [{ itemId: item('DR01'), qty: 1 }] };
+  const send = (r = round) => call('captain', 'POST', `/orders/${o._id}/lines`, r);
+  const replies = await Promise.all([send(), send()]);
+  assert.deepEqual(replies.map((r) => r.status), [200, 200]);
+  assert.equal((await send()).body.lines.length, 2);
+  assert.equal((await send({ ...round, lines: [{ itemId: item('DR01'), qty: 3 }] })).status, 412);
+  assert.equal((await send({ ...round, key: randomUUID() })).body.lines.length, 3);
+});
