@@ -68,6 +68,8 @@ r.post('/orders', floor, async (req, res) => {
   const now = Date.now();
   const placed = b.placedAt ? new Date(b.placedAt) : new Date();
   if (placed > now + 300000 || placed < now - 7 * 86400000) fail(400, 'The time on this order is not valid. Check the clock on the till.');
+  // Only a finished sale kept on a till can have its ticket on paper. An open order would hide its later tickets too.
+  if (b.paperTicket && !(b.payments && b.placedAt)) fail(400, 'Only a paid offline sale can have a paper ticket');
   const late = b.payments && now - placed > 120000;
   let order;
   try {

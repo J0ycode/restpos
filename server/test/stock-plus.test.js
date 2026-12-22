@@ -175,6 +175,7 @@ test('prepared items carry cost and yield', async () => {
   assert.equal((await call('kitchen', 'POST', `/preps/${prep._id}/make`, { times: 1, made: 200 })).status, 403);
   assert.equal((await call('kitchen', 'POST', `/preps/${prep._id}/make`, { times: 2 })).status, 409);
   near((await mat('Prep tomato')).stock, 8);
+  assert.equal((await call('kitchen', 'POST', `/preps/${prep._id}/make`, { times: 1000, allowShort: true })).status, 403);
   await ok('kitchen', 'POST', `/preps/${prep._id}/make`, { times: 2, allowShort: true });
   near((await mat('Prep cream')).stock, -0.5);
   const used = (await ok('manager', 'GET', `/reports/consumption?from=${today()}&to=${today()}`)).rows.find((x) => x.name === 'Prep tomato');

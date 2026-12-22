@@ -226,6 +226,8 @@ test('sending again after a lost reply never doubles or drops dishes', async () 
   const changed = await call('captain', 'POST', '/orders', { ...first, lines: [...first.lines, { itemId: item('DR01'), qty: 1 }] });
   assert.equal(changed.status, 412);
 
+  assert.equal((await call('captain', 'POST', '/orders', order({ type: 'pickup', paperTicket: true }))).status, 400);
+
   const round = { key: randomUUID(), lines: [{ itemId: item('DR01'), qty: 1 }] };
   const send = (r = round) => call('captain', 'POST', `/orders/${o._id}/lines`, r);
   const replies = await Promise.all([send(), send()]);
