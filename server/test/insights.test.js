@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import mongoose from 'mongoose';
 import { computeTotals } from '../../shared/billing.js';
 import { csvCell, csvText } from '../../web/src/pages/reports/csv.js';
+import { init, newId } from '../src/db.js';
+import { startTestDb } from './db.js';
 
 const PASSWORD = 'test-password-123';
-let rs, server, base, M, main, second, items, xmlText;
+let db, server, base, M, main, second, items, xmlText;
 let seq = 0;
 const jars = {};
 
@@ -40,10 +40,8 @@ async function past(at, lines, more = {}) {
 }
 
 before(async () => {
-  rs = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
-  process.env.MONGO_URL = rs.getUri('test');
+  db = await startTestDb();
   process.env.JWT_SECRET = 'x'.repeat(40);
-  await mongoose.connect(process.env.MONGO_URL);
   M = await import('../src/models.js');
   const { seed } = await import('../src/seed.js');
   await seed(PASSWORD);
@@ -51,6 +49,8 @@ before(async () => {
   ({ xmlText } = await import('../src/modules/insights.js'));
   server = createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
+  // Every module has its own tables, and all of them are loaded now.
+  await init();
   base = `http://127.0.0.1:${server.address().port}/api`;
   main = await M.Outlet.findOne({ code: 'IN' });
   second = await M.Outlet.findOne({ code: 'JN' });
@@ -62,8 +62,7 @@ before(async () => {
 after(async () => {
   server?.closeAllConnections();
   server?.close();
-  await mongoose.disconnect();
-  await rs?.stop();
+  await db?.stop();
 });
 
 test('roles, input checks and the owner-only outlet view', async () => {
@@ -160,7 +159,7 @@ test('menu performance: groups, discounts, missing recipes and missing costs', a
   await M.Material.updateMany({ outletId: main._id }, { avgCost: 10000 });
   await M.Material.updateOne({ outletId: main._id, name: 'Lime' }, { avgCost: 0 });
   await past('2025-06-05T12:00:00+05:30', [line('BR02', 50), line('MN02', 40), line('RC02', 1), line('TN03', 3), line('DR01', 2), line('DR03', 4)]);
-  await past('2025-06-05T13:00:00+05:30', [line('TN01', 2, { off: { kind: 'percent', value: 50 } }), { ...line('BR02', 1), itemId: new mongoose.Types.ObjectId(), name: 'Old dish' }]);
+  await past('2025-06-05T13:00:00+05:30', [line('TN01', 2, { off: { kind: 'percent', value: 50 } }), { ...line('BR02', 1), itemId: newId(), name: 'Old dish' }]);
   const d = await ok('manager', 'GET', '/insights/menu?from=2025-06-05&to=2025-06-05');
   const get = (name) => d.rows.find((r) => r.name === name);
   assert.equal(get('Butter naan').group, 'volume');

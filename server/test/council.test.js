@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import mongoose from 'mongoose';
+import { init } from '../src/db.js';
+import { startTestDb } from './db.js';
 
 const PASSWORD = 'test-password-123';
-let rs, server, base, M, main, naan;
+let db, server, base, M, main, naan;
 const jars = {};
 
 async function call(role, method, path, body) {
@@ -22,14 +22,14 @@ const sale = (qty) => ({ type: 'pickup', clientId: randomUUID(), lines: [{ itemI
 const cash = (o) => ({ payments: [{ mode: 'cash', amount: o.totals.total }] });
 
 before(async () => {
-  rs = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
-  process.env.MONGO_URL = rs.getUri('test');
+  db = await startTestDb();
   process.env.JWT_SECRET = 'x'.repeat(40);
-  await mongoose.connect(process.env.MONGO_URL);
   M = await import('../src/models.js');
   await (await import('../src/seed.js')).seed(PASSWORD);
   server = (await import('../src/app.js')).createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
+  // Every module has its own tables, and all of them are loaded now.
+  await init();
   base = `http://127.0.0.1:${server.address().port}/api`;
   main = await M.Outlet.findOne({ code: 'IN' });
   naan = await M.Item.findOne({ outletId: main._id, code: 'BR02' });
@@ -38,8 +38,7 @@ before(async () => {
 after(async () => {
   server?.closeAllConnections();
   server?.close();
-  await mongoose.disconnect();
-  await rs?.stop();
+  await db?.stop();
 });
 
 test('a cashier counts the drawer without seeing what it should hold', async () => {

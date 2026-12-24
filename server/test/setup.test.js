@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import mongoose from 'mongoose';
+import { init, model } from '../src/db.js';
+import { startTestDb } from './db.js';
 
 const PASSWORD = 'test-password-123';
 const HEAD = 'Code,Name,Category,Price,Sizes,Food type,Tax rate,Kitchen station,Description';
-let rs, server, base, M, S, lib, main, second;
+let db, server, base, M, S, lib, main, second;
 const jars = {};
 
 const headers = (role, outlet, type = 'application/json') => ({ 'Content-Type': type, cookie: jars[role] || '', 'x-outlet': String(outlet || '') });
@@ -31,10 +31,8 @@ const day = (n) => lib.istDate(new Date(Date.now() + n * 86400000));
 const at = (s) => new Date(`${s}+05:30`);
 
 before(async () => {
-  rs = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
-  process.env.MONGO_URL = rs.getUri('test');
+  db = await startTestDb();
   process.env.JWT_SECRET = 'x'.repeat(40);
-  await mongoose.connect(process.env.MONGO_URL);
   M = await import('../src/models.js');
   S = await import('../src/modules/setup.js');
   lib = await import('../src/lib.js');
@@ -43,6 +41,8 @@ before(async () => {
   const { createApp } = await import('../src/app.js');
   server = createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
+  // Every module has its own tables, and all of them are loaded now.
+  await init();
   base = `http://127.0.0.1:${server.address().port}/api`;
   main = await M.Outlet.findOne({ code: 'IN' });
   second = await M.Outlet.findOne({ code: 'JN' });
@@ -55,8 +55,7 @@ before(async () => {
 after(async () => {
   server?.closeAllConnections();
   server?.close();
-  await mongoose.disconnect();
-  await rs?.stop();
+  await db?.stop();
 });
 
 test('CSV parser: quotes, line breaks, line numbers, bad quoting', () => {
@@ -239,7 +238,7 @@ test('leave: ask, approve, fill attendance, take back', async () => {
 });
 
 test('materials and suppliers in use cannot be deleted', async () => {
-  const [Prep, PurchaseOrder] = [mongoose.model('Prep'), mongoose.model('PurchaseOrder')];
+  const [Prep, PurchaseOrder] = [model('Prep'), model('PurchaseOrder')];
   const outletId = main._id;
   const [output, input, ordered] = await M.Material.create(['Test gravy', 'Test spice', 'Test oil'].map((name) => ({ outletId, name, unit: 'kg' })));
   const supplier = await M.Supplier.create({ outletId, name: 'Test supplier' });

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import mongoose from 'mongoose';
+import { init, newId } from '../src/db.js';
+import { startTestDb } from './db.js';
 
 const PASSWORD = 'test-password-123';
 const JPEG = Buffer.concat([Buffer.from('ffd8ffe0', 'hex'), Buffer.alloc(400, 7)]);
-let rs, server, base, M, main, naan;
+let db, server, base, M, main, naan;
 const jars = {};
 
 async function call(role, method, path, body) {
@@ -17,14 +17,14 @@ const put = (role, data, id = naan._id) => call(role, 'PUT', `/items/${id}/photo
 const menu = async () => (await call('guest', 'GET', '/public/store/neem-indiranagar')).body;
 
 before(async () => {
-  rs = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
-  process.env.MONGO_URL = rs.getUri('test');
+  db = await startTestDb();
   process.env.JWT_SECRET = 'x'.repeat(40);
-  await mongoose.connect(process.env.MONGO_URL);
   M = await import('../src/models.js');
   await (await import('../src/seed.js')).seed(PASSWORD);
   server = (await import('../src/app.js')).createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
+  // Every module has its own tables, and all of them are loaded now.
+  await init();
   base = `http://127.0.0.1:${server.address().port}/api`;
   main = await M.Outlet.findOne({ code: 'IN' });
   naan = await M.Item.findOne({ outletId: main._id, code: 'BR02' });
@@ -33,8 +33,7 @@ before(async () => {
 after(async () => {
   server?.closeAllConnections();
   server?.close();
-  await mongoose.disconnect();
-  await rs?.stop();
+  await db?.stop();
 });
 
 test('a manager adds a dish photo and guests can load it', async () => {
@@ -54,11 +53,11 @@ test('only a small JPEG is accepted', async () => {
   assert.equal((await put('manager', Buffer.from('<svg onload="alert(1)"></svg>'))).status, 400);
   assert.equal((await put('manager', Buffer.concat([JPEG, Buffer.alloc(212000)]))).status, 400);
   assert.equal((await call('manager', 'PUT', `/items/${naan._id}/photo`, { data: '../../etc' })).status, 400);
-  assert.equal((await put('manager', JPEG, new mongoose.Types.ObjectId())).status, 404);
+  assert.equal((await put('manager', JPEG, newId())).status, 404);
 });
 
 test('a manager cannot change the photo of a dish at another outlet', async () => {
-  const other = await M.Item.create({ outletId: new mongoose.Types.ObjectId(), name: 'Other', code: 'X1', price: 100 });
+  const other = await M.Item.create({ outletId: newId(), name: 'Other', code: 'X1', price: 100 });
   assert.equal((await put('manager', JPEG, other._id)).status, 404);
 });
 

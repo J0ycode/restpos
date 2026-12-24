@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import mongoose from 'mongoose';
+import { init } from '../src/db.js';
+import { startTestDb } from './db.js';
 
 const PASSWORD = 'test-password-123';
-let rs, server, base, M, lib, main, second, items, tables;
+let db, server, base, M, lib, main, second, items, tables;
 const jars = {};
 
 async function call(role, method, path, body, { outlet = main?._id, headers = {}, raw } = {}) {
@@ -26,10 +26,8 @@ const stock = async (name) => (await M.Material.findOne({ outletId: main._id, na
 const table = (n) => tables.find((t) => t.name === n);
 
 before(async () => {
-  rs = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
-  process.env.MONGO_URL = rs.getUri('test');
+  db = await startTestDb();
   process.env.JWT_SECRET = 'x'.repeat(40);
-  await mongoose.connect(process.env.MONGO_URL);
   M = await import('../src/models.js');
   lib = await import('../src/lib.js');
   const { seed } = await import('../src/seed.js');
@@ -37,6 +35,8 @@ before(async () => {
   const { createApp } = await import('../src/app.js');
   server = createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
+  // Every module has its own tables, and all of them are loaded now.
+  await init();
   base = `http://127.0.0.1:${server.address().port}/api`;
   main = await M.Outlet.findOne({ code: 'IN' });
   second = await M.Outlet.findOne({ code: 'JN' });
@@ -52,8 +52,7 @@ before(async () => {
 after(async () => {
   server?.closeAllConnections();
   server?.close();
-  await mongoose.disconnect();
-  await rs?.stop();
+  await db?.stop();
 });
 
 test('sign-in, roles and outlet walls', async () => {
@@ -245,20 +244,8 @@ test('every report runs and agrees with the invoices', async () => {
   assert.equal((await call('manager', 'GET', `/reports/constructor?from=${today}&to=${today}`)).status, 404);
 });
 
-test('login IDs replace emails, and old accounts keep working', async () => {
-  const { moveEmails } = await import('../src/services/login-ids.js');
-  const users = M.User.collection;
-  const { passwordHash } = await M.User.findOne({ loginId: 'cashier' }).select('+passwordHash');
-  const old = (email) => ({ name: email, email, role: 'cashier', active: true, outletIds: [], tokenVersion: 0, passwordHash });
-  await users.updateMany({}, [{ $set: { email: { $concat: ['$loginId', '@old.in'] } } }]);
-  await users.createIndex({ email: 1 }, { unique: true });
-  await users.insertMany([old('Asha.K+till@shop.in'), old('cashier@shop.in'), old('jo@shop.in')]);
-  await moveEmails();
-  await moveEmails();
-  assert.deepEqual((await users.find({ name: /shop\.in$/ }).sort({ name: 1 }).toArray()).map((u) => [u.loginId, u.email]), [['asha.ktill', undefined], ['cashier2', undefined], ['staffjo', undefined]]);
-  assert.ok(!(await users.indexes()).some((i) => i.name === 'email_1'));
-  assert.equal((await call('x', 'POST', '/login', { loginId: ' CASHIER2 ', password: PASSWORD })).status, 200);
-
+test('login IDs are plain, unique and not case sensitive', async () => {
+  assert.equal((await call('x', 'POST', '/login', { loginId: ' CASHIER ', password: PASSWORD })).status, 200);
   const add = (loginId) => call('owner', 'POST', '/staff', { name: 'New person', loginId, role: 'owner', password: 'long-enough-1', outletIds: [] });
   assert.equal((await add('a b')).status, 400);
   assert.equal((await add('Cashier')).status, 409);

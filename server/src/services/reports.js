@@ -1,34 +1,69 @@
 import { AGGREGATORS, allocate, lineOff } from '../../../shared/billing.js';
 import { dayEnd, dayStart, istDate } from '../lib.js';
 import { recipeFor } from './combos.js';
+import { sql, where } from '../db.js';
 import { AuditLog, Expense, Item, Material, Order, Outlet, Payslip, StockMove } from '../models.js';
 
 export const SOLD = ['paid', 'refunded'];
-const tz = 'Asia/Kolkata';
 const col = (key, label, type = 'text') => ({ key, label, type });
-const sum = (f) => ({ $sum: f });
-const dateOf = (f, format = '%Y-%m-%d') => ({ $dateToString: { date: f, timezone: tz, format } });
-const liveLines = [{ $unwind: '$lines' }, { $match: { 'lines.status': { $ne: 'void' } } }];
-const lineGross = { $multiply: ['$lines.unitPrice', '$lines.qty'] };
-const refunded = { $sum: '$refunds.amount' };
 
-const simple = (columns, stages) => async (match) => ({ columns, rows: await Order.aggregate([{ $match: match }, ...stages]) });
+/* ---- SQL pieces. In every query o is the order, l a line, p a payment, t a tax row and f a refund. ---- */
+const sum = (x) => `COALESCE(sum(${x}), 0)`;
+/**
+ * A sum of fractions with no rounding error on the way, so the row order never changes a paisa.
+ * Each value is split into two whole numbers, one counting 2^-6 and one 2^-68. Those add up exactly.
+ */
+export const exactSum = (x) => {
+  const big = `((${x}) * 2::float8 ^ 6)`;
+  return `COALESCE((sum(round(${big})::bigint) * 4611686018427387904 + sum(((${big} - round(${big})) * 2::float8 ^ 62)::bigint))::float8 / 2::float8 ^ 68, 0)`;
+};
+const dateOf = (x, format = 'YYYY-MM-DD') => `to_char(${x} AT TIME ZONE 'Asia/Kolkata', '${format}')`;
+const total = (k) => `(o."totals"->>'${k}')::float8`;
+const num = (row, k) => `(${row}->>'${k}')::float8`;
+const each = (field, row) => `CROSS JOIN LATERAL jsonb_array_elements(o."${field}") AS ${row}`;
+const lineGross = `${num('l', 'unitPrice')} * ${num('l', 'qty')}`;
+const live = `l->>'status' IS DISTINCT FROM 'void'`;
+/** Rounds an exact half to the even neighbour. Only sixteenths can be an exact half at up to 3 places, and they scale without error. */
+const roundEven = (v, places = 0) => {
+  if (!Number.isInteger(v * 16)) return Number(v.toFixed(places));
+  const scaled = v * 10 ** places;
+  const down = Math.floor(scaled);
+  return (scaled - down === 0.5 ? down + Math.abs(down % 2) : Math.round(scaled)) / 10 ** places;
+};
+/** A value that is not there is left out of the row. Only a group can have an empty name. */
+const tidy = (rows) => rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k, v]) => v !== null || k === '_id')));
 
-/** Refunds count on the day the money went back, whatever day the bill is from. exTax is the part that was sales. */
-export const refundsBy = (match, during, group) => Order.aggregate([
-  { $match: { ...match, status: { $in: SOLD }, 'refunds.at': during } }, { $unwind: '$refunds' }, { $match: { 'refunds.at': during } },
-  { $group: { _id: group, amount: sum('$refunds.amount'), exTax: sum({ $cond: ['$totals.total', { $multiply: ['$refunds.amount', { $divide: ['$totals.taxable', '$totals.total'] }] }, 0] }) } },
-]);
+const simple = (columns, query) => async (match) => {
+  const params = [];
+  const text = query(where(Order, match, params, 'o'));
+  return { columns, rows: tidy(await sql(text, params)) };
+};
+
+const REFUND_DAY = dateOf(`(f->>'at')::timestamptz`);
+/** Refunds count on the day the money went back, whatever day the bill is from. exTax is the part that was sales. group is SQL. */
+export const refundsBy = (match, during, group = 'NULL') => {
+  const params = [during.$gte, during.$lt];
+  return sql(`
+    SELECT ${group} AS "_id", ${sum(num('f', 'amount'))} AS "amount",
+      ${exactSum(`CASE WHEN ${total('total')} <> 0 THEN ${num('f', 'amount')} * (${total('taxable')} / ${total('total')}) ELSE 0 END`)} AS "exTax"
+    FROM "orders" o ${each('refunds', 'f')}
+    WHERE ${where(Order, { ...match, status: { $in: SOLD }, 'refunds.at': during }, params, 'o')}
+      AND (f->>'at')::timestamptz >= $1::timestamptz AND (f->>'at')::timestamptz < $2::timestamptz
+    GROUP BY 1`, params);
+};
 const dailySales = simple(
-    [col('_id', 'Date'), col('orders', 'Orders', 'num'), col('subtotal', 'Item sales', 'money'), col('discount', 'Discounts', 'money'), col('tax', 'Tax', 'money'), col('total', 'Collected', 'money'), col('refunds', 'Refunds', 'money')],
-    [{ $group: { _id: dateOf('$paidAt'), orders: sum(1), subtotal: sum('$totals.subtotal'), discount: sum({ $add: ['$totals.discount', '$totals.redeemed'] }), tax: sum('$totals.tax'), total: sum('$totals.total') } }, { $sort: { _id: 1 } }],
+  [col('_id', 'Date'), col('orders', 'Orders', 'num'), col('subtotal', 'Item sales', 'money'), col('discount', 'Discounts', 'money'), col('tax', 'Tax', 'money'), col('total', 'Collected', 'money'), col('refunds', 'Refunds', 'money')],
+  (match) => `
+    SELECT ${dateOf('o."paidAt"')} AS "_id", count(*) AS "orders", ${sum(total('subtotal'))} AS "subtotal", ${sum(`${total('discount')} + ${total('redeemed')}`)} AS "discount",
+      ${sum(total('tax'))} AS "tax", ${sum(total('total'))} AS "total"
+    FROM "orders" o WHERE ${match} GROUP BY 1 ORDER BY 1`,
 );
 
 export const REPORTS = {
   daily: async (match, { outletId, from, to }) => {
     const { columns, rows } = await dailySales(match);
     const days = new Map(rows.map((x) => [x._id, { ...x, refunds: 0 }]));
-    for (const f of await refundsBy({ outletId }, { $gte: dayStart(from), $lt: dayEnd(to) }, dateOf('$refunds.at'))) {
+    for (const f of await refundsBy({ outletId }, { $gte: dayStart(from), $lt: dayEnd(to) }, REFUND_DAY)) {
       const row = days.get(f._id) || { _id: f._id, orders: 0, subtotal: 0, discount: 0, tax: 0, total: 0 };
       days.set(f._id, { ...row, refunds: f.amount });
     }
@@ -36,81 +71,98 @@ export const REPORTS = {
   },
   hourly: simple(
     [col('_id', 'Hour'), col('orders', 'Orders', 'num'), col('total', 'Sales', 'money')],
-    [{ $group: { _id: dateOf('$paidAt', '%H:00'), orders: sum(1), total: sum('$totals.total') } }, { $sort: { _id: 1 } }],
+    (match) => `SELECT ${dateOf('o."paidAt"', 'HH24:00')} AS "_id", count(*) AS "orders", ${sum(total('total'))} AS "total" FROM "orders" o WHERE ${match} GROUP BY 1 ORDER BY 1`,
   ),
   items: simple(
     [col('name', 'Item'), col('variant', 'Size'), col('qty', 'Sold', 'num'), col('total', 'Sales before discount', 'money')],
-    [...liveLines, { $group: { _id: { n: '$lines.name', v: '$lines.variant' }, qty: sum('$lines.qty'), total: sum(lineGross) } }, { $sort: { total: -1 } }, { $project: { _id: 0, name: '$_id.n', variant: '$_id.v', qty: 1, total: 1 } }],
+    (match) => `
+      SELECT l->>'name' AS "name", l->>'variant' AS "variant", ${sum(num('l', 'qty'))} AS "qty", ${sum(lineGross)} AS "total"
+      FROM "orders" o ${each('lines', 'l')} WHERE ${match} AND ${live} GROUP BY 1, 2 ORDER BY 4 DESC, 1, 2`,
   ),
   categories: simple(
     [col('_id', 'Category'), col('qty', 'Sold', 'num'), col('total', 'Sales before discount', 'money')],
-    [...liveLines,
-      { $lookup: { from: 'items', localField: 'lines.itemId', foreignField: '_id', as: 'item' } },
-      { $lookup: { from: 'categories', localField: 'item.categoryId', foreignField: '_id', as: 'cat' } },
-      { $group: { _id: { $ifNull: [{ $first: '$cat.name' }, 'Removed items'] }, qty: sum('$lines.qty'), total: sum(lineGross) } }, { $sort: { total: -1 } }],
+    (match) => `
+      SELECT COALESCE(c."name", 'Removed items') AS "_id", ${sum(num('l', 'qty'))} AS "qty", ${sum(lineGross)} AS "total"
+      FROM "orders" o ${each('lines', 'l')}
+      LEFT JOIN "items" i ON i."_id" = l->>'itemId' LEFT JOIN "categories" c ON c."_id" = i."categoryId"
+      WHERE ${match} AND ${live} GROUP BY 1 ORDER BY 3 DESC, 1`,
   ),
   payments: simple(
     [col('_id', 'Mode'), col('count', 'Payments', 'num'), col('total', 'Amount', 'money')],
-    [{ $unwind: '$payments' }, { $group: { _id: '$payments.mode', count: sum(1), total: sum('$payments.amount') } }, { $sort: { total: -1 } }],
+    (match) => `SELECT p->>'mode' AS "_id", count(*) AS "count", ${sum(num('p', 'amount'))} AS "total" FROM "orders" o ${each('payments', 'p')} WHERE ${match} GROUP BY 1 ORDER BY 3 DESC, 1`,
   ),
   channels: simple(
     [col('channel', 'Channel'), col('type', 'Type'), col('orders', 'Orders', 'num'), col('total', 'Sales', 'money')],
-    [{ $group: { _id: { c: '$channel', t: '$type' }, orders: sum(1), total: sum('$totals.total') } }, { $sort: { total: -1 } }, { $project: { _id: 0, channel: '$_id.c', type: '$_id.t', orders: 1, total: 1 } }],
+    (match) => `SELECT o."channel", o."type", count(*) AS "orders", ${sum(total('total'))} AS "total" FROM "orders" o WHERE ${match} GROUP BY 1, 2 ORDER BY 4 DESC, 1, 2`,
   ),
   staff: simple(
     [col('_id', 'Staff'), col('orders', 'Orders', 'num'), col('total', 'Sales', 'money'), col('discount', 'Discounts given', 'money')],
-    [{ $group: { _id: { $ifNull: ['$staffName', 'Guest order'] }, orders: sum(1), total: sum('$totals.total'), discount: sum('$totals.discount') } }, { $sort: { total: -1 } }],
+    (match) => `
+      SELECT COALESCE(o."staffName", 'Guest order') AS "_id", count(*) AS "orders", ${sum(total('total'))} AS "total", ${sum(total('discount'))} AS "discount"
+      FROM "orders" o WHERE ${match} GROUP BY 1 ORDER BY 3 DESC, 1`,
   ),
   // Delivery platforms pay GST on restaurant orders themselves, so those rows are kept apart.
   gst: simple(
     [col('taxType', 'Tax'), col('rate', 'Rate %', 'num'), col('paidBy', 'Paid to government by'), col('taxable', 'Taxable value', 'money'), col('cgst', 'CGST', 'money'), col('sgst', 'SGST', 'money'), col('tax', 'Total tax', 'money')],
-    [{ $unwind: '$totals.taxes' },
-      { $group: { _id: { t: '$totals.taxes.taxType', r: '$totals.taxes.rate', p: { $cond: [{ $in: ['$channel', ['zomato', 'swiggy']] }, 'Delivery platform', 'Restaurant'] } }, taxable: sum('$totals.taxes.taxable'), cgst: sum('$totals.taxes.cgst'), sgst: sum('$totals.taxes.sgst'), tax: sum('$totals.taxes.tax') } },
-      { $sort: { '_id.p': -1, '_id.r': 1 } },
-      { $project: { _id: 0, taxType: '$_id.t', rate: '$_id.r', paidBy: '$_id.p', taxable: 1, cgst: 1, sgst: 1, tax: 1 } }],
+    (match) => `
+      SELECT t->>'taxType' AS "taxType", ${num('t', 'rate')} AS "rate", CASE WHEN o."channel" IN ('zomato', 'swiggy') THEN 'Delivery platform' ELSE 'Restaurant' END AS "paidBy",
+        ${sum(num('t', 'taxable'))} AS "taxable", ${sum(num('t', 'cgst'))} AS "cgst", ${sum(num('t', 'sgst'))} AS "sgst", ${sum(num('t', 'tax'))} AS "tax"
+      FROM "orders" o CROSS JOIN LATERAL jsonb_array_elements(o."totals"->'taxes') AS t
+      WHERE ${match} GROUP BY 1, 2, 3 ORDER BY 3 DESC, 2 NULLS FIRST, 1`,
   ),
   invoices: simple(
     [col('invoiceNo', 'Invoice'), col('date', 'Date'), col('type', 'Type'), col('channel', 'Channel'), col('customer', 'Customer'), col('taxable', 'Taxable', 'money'), col('tax', 'Tax', 'money'), col('total', 'Total', 'money'), col('refunds', 'Refunded', 'money')],
-    [{ $sort: { paidAt: 1 } }, { $project: { _id: 0, invoiceNo: 1, date: dateOf('$paidAt', '%Y-%m-%d %H:%M'), type: 1, channel: 1, customer: '$customer.phone', taxable: '$totals.taxable', tax: '$totals.tax', total: '$totals.total', refunds: refunded } }],
+    (match) => `
+      SELECT o."invoiceNo", ${dateOf('o."paidAt"', 'YYYY-MM-DD HH24:MI')} AS "date", o."type", o."channel", o."customer"->>'phone' AS "customer",
+        ${total('taxable')} AS "taxable", ${total('tax')} AS "tax", ${total('total')} AS "total",
+        (SELECT ${sum(num('f', 'amount'))} FROM jsonb_array_elements(o."refunds") AS f) AS "refunds"
+      FROM "orders" o WHERE ${match} ORDER BY o."paidAt", o."_id"`,
   ),
   discounts: simple(
     [col('invoiceNo', 'Invoice'), col('staffName', 'Staff'), col('code', 'Coupon'), col('reason', 'Reason'), col('discount', 'Discount', 'money'), col('total', 'Bill', 'money')],
-    [{ $match: { 'totals.discount': { $gt: 0 } } }, { $project: { _id: 0, invoiceNo: 1, staffName: 1, code: '$discount.code', reason: '$discount.reason', discount: '$totals.discount', total: '$totals.total' } }],
+    (match) => `
+      SELECT o."invoiceNo", o."staffName", o."discount"->>'code' AS "code", o."discount"->>'reason' AS "reason", ${total('discount')} AS "discount", ${total('total')} AS "total"
+      FROM "orders" o WHERE ${match} AND ${total('discount')} > 0 ORDER BY o."paidAt" DESC, o."_id" DESC`,
   ),
-  voids: async (_m, { outletId, from, to }) => ({
-    columns: [col('date', 'Date'), col('number', 'Order', 'num'), col('name', 'Item'), col('qty', 'Qty', 'num'), col('value', 'Value', 'money'), col('reason', 'Reason'), col('by', 'Removed by')],
-    rows: await Order.aggregate([
-      { $match: { outletId, createdAt: { $gte: dayStart(from), $lt: dayEnd(to) } } }, { $unwind: '$lines' }, { $match: { 'lines.status': 'void' } },
-      { $project: { _id: 0, date: dateOf('$createdAt'), number: 1, name: '$lines.name', qty: '$lines.qty', value: lineGross, reason: '$lines.voidReason', by: '$lines.voidBy' } },
-    ]),
-  }),
-  consumption: async (_m, { outletId, from, to }) => ({
-    columns: [col('name', 'Material'), col('unit', 'Unit'), col('bought', 'Bought', 'num'), col('used', 'Used in orders', 'num'), col('wasted', 'Wasted', 'num'), col('adjusted', 'Count and transfer', 'num'), col('cost', 'Cost of use and waste', 'money')],
-    rows: await StockMove.aggregate([
-      { $match: { outletId, createdAt: { $gte: dayStart(from), $lt: dayEnd(to) } } },
-      { $group: {
-        _id: '$materialId',
-        bought: sum({ $cond: [{ $eq: ['$kind', 'purchase'] }, '$qty', 0] }),
-        used: sum({ $cond: [{ $in: ['$kind', ['sale', 'sale-return']] }, { $multiply: ['$qty', -1] }, 0] }),
-        wasted: sum({ $cond: [{ $eq: ['$kind', 'wastage'] }, { $multiply: ['$qty', -1] }, 0] }),
-        adjusted: sum({ $cond: [{ $in: ['$kind', ['count', 'transfer-in', 'transfer-out']] }, '$qty', 0] }),
-        cost: sum({ $cond: [{ $in: ['$kind', ['sale', 'sale-return', 'wastage']] }, { $multiply: ['$qty', '$cost', -1] }, 0] }),
-      } },
-      { $lookup: { from: 'materials', localField: '_id', foreignField: '_id', as: 'm' } },
-      { $project: { _id: 0, name: { $first: '$m.name' }, unit: { $first: '$m.unit' }, bought: { $round: ['$bought', 3] }, used: { $round: ['$used', 3] }, wasted: { $round: ['$wasted', 3] }, adjusted: { $round: ['$adjusted', 3] }, cost: { $round: ['$cost', 0] } } },
-      { $sort: { cost: -1 } },
-    ]),
-  }),
+  voids: async (_m, { outletId, from, to }) => {
+    const { rows } = await simple([], (match) => `
+      SELECT ${dateOf('o."createdAt"')} AS "date", o."number", l->>'name' AS "name", ${num('l', 'qty')} AS "qty", ${lineGross} AS "value", l->>'voidReason' AS "reason", l->>'voidBy' AS "by"
+      FROM "orders" o CROSS JOIN LATERAL jsonb_array_elements(o."lines") WITH ORDINALITY AS x(l, n)
+      WHERE ${match} AND l->>'status' = 'void' ORDER BY o."createdAt" DESC, o."_id" DESC, n`)({ outletId, createdAt: { $gte: dayStart(from), $lt: dayEnd(to) } });
+    return {
+      columns: [col('date', 'Date'), col('number', 'Order', 'num'), col('name', 'Item'), col('qty', 'Qty', 'num'), col('value', 'Value', 'money'), col('reason', 'Reason'), col('by', 'Removed by')],
+      rows,
+    };
+  },
+  consumption: async (_m, { outletId, from, to }) => {
+    const params = [];
+    const during = where(StockMove, { outletId, createdAt: { $gte: dayStart(from), $lt: dayEnd(to) } }, params, 's');
+    const only = (kinds, value) => exactSum(`CASE WHEN s."kind" IN (${kinds}) THEN ${value} ELSE 0 END`);
+    const rows = await sql(`
+      SELECT m."name", m."unit", u."bought", u."used", u."wasted", u."adjusted", u."cost"
+      FROM (
+        SELECT s."materialId", ${only("'purchase'", 's."qty"')} AS "bought", ${only("'sale', 'sale-return'", '-s."qty"')} AS "used", ${only("'wastage'", '-s."qty"')} AS "wasted",
+          ${only("'count', 'transfer-in', 'transfer-out'", 's."qty"')} AS "adjusted", ${only("'sale', 'sale-return', 'wastage'", '-s."qty" * s."cost"')} AS "cost"
+        FROM "stockmoves" s WHERE ${during} GROUP BY 1
+      ) u LEFT JOIN "materials" m ON m."_id" = u."materialId" ORDER BY m."name", u."materialId"`, params);
+    return {
+      columns: [col('name', 'Material'), col('unit', 'Unit'), col('bought', 'Bought', 'num'), col('used', 'Used in orders', 'num'), col('wasted', 'Wasted', 'num'), col('adjusted', 'Count and transfer', 'num'), col('cost', 'Cost of use and waste', 'money')],
+      rows: tidy(rows).map((x) => ({ ...x, bought: roundEven(x.bought, 3), used: roundEven(x.used, 3), wasted: roundEven(x.wasted, 3), adjusted: roundEven(x.adjusted, 3), cost: roundEven(x.cost) })).sort((a, b) => b.cost - a.cost),
+    };
+  },
   profit: async (match, { outletId, from, to }) => {
-    const [s] = await Order.aggregate([{ $match: match }, { $group: { _id: null, net: sum('$totals.taxable') } }]);
-    const [back] = await refundsBy({ outletId }, { $gte: dayStart(from), $lt: dayEnd(to) }, null);
+    const during = { $gte: dayStart(from), $lt: dayEnd(to) };
+    const { rows: [s] } = await simple([], (w) => `SELECT ${sum(total('taxable'))} AS "net" FROM "orders" o WHERE ${w}`)(match);
+    const [back] = await refundsBy({ outletId }, during);
     const cost = (await REPORTS.consumption(null, { outletId, from, to })).rows.reduce((a, r) => a + r.cost, 0);
-    const exp = await Expense.aggregate([{ $match: { outletId, date: { $gte: from, $lte: to } } }, { $group: { _id: '$category', total: sum('$amount') } }, { $sort: { total: -1 } }]);
-    const [pay] = await Payslip.aggregate([{ $match: { outletId, paidAt: { $gte: dayStart(from), $lt: dayEnd(to) } } }, { $group: { _id: null, total: sum('$net') } }]);
+    const spent = [];
+    const exp = await sql(`SELECT "category" AS "_id", ${sum('"amount"')} AS "total" FROM "expenses" WHERE ${where(Expense, { outletId, date: { $gte: from, $lte: to } }, spent)} GROUP BY 1 ORDER BY 2 DESC, 1`, spent);
+    const wages = [];
+    const [pay] = await sql(`SELECT ${sum('"net"')} AS "total" FROM "payslips" WHERE ${where(Payslip, { outletId, paidAt: during }, wages)}`, wages);
     const rows = [
-      { head: 'Sales without tax', amount: s?.net || 0 }, { head: 'Refunds without tax', amount: -Math.round(back?.exTax || 0) },
+      { head: 'Sales without tax', amount: s.net }, { head: 'Refunds without tax', amount: -Math.round(back?.exTax || 0) },
       { head: 'Ingredients used and wasted', amount: -cost },
-      ...exp.map((e) => ({ head: `Expense: ${e._id}`, amount: -e.total })), { head: 'Salaries paid', amount: -(pay?.total || 0) },
+      ...exp.map((e) => ({ head: `Expense: ${e._id}`, amount: -e.total })), { head: 'Salaries paid', amount: -pay.total },
     ];
     rows.push({ head: 'Profit', amount: rows.reduce((a, r) => a + r.amount, 0) });
     return { columns: [col('head', 'Line'), col('amount', 'Amount', 'money')], rows, noTotals: true };
@@ -169,11 +221,17 @@ export async function compareReports(name, outletId, now, before) {
 /* ---- every outlet, for the owner ---- */
 export async function outletSummary(from, to) {
   const during = { $gte: dayStart(from), $lt: dayEnd(to) };
+  const sold = [];
+  const used = [];
   const [outlets, sales, costs, backs] = await Promise.all([
     Outlet.find({}, 'name').sort({ name: 1 }).lean(),
-    Order.aggregate([{ $match: { status: { $in: SOLD }, paidAt: during } }, { $group: { _id: '$outletId', orders: sum(1), sales: sum('$totals.total'), net: sum('$totals.taxable'), discounts: sum({ $add: ['$totals.discount', '$totals.redeemed'] }) } }]),
-    StockMove.aggregate([{ $match: { kind: { $in: ['sale', 'sale-return', 'wastage'] }, createdAt: during } }, { $group: { _id: '$outletId', cost: sum({ $multiply: ['$qty', '$cost', -1] }) } }]),
-    refundsBy({}, during, '$outletId'),
+    sql(`
+      SELECT o."outletId" AS "_id", count(*) AS "orders", ${sum(total('total'))} AS "sales", ${sum(total('taxable'))} AS "net", ${sum(`${total('discount')} + ${total('redeemed')}`)} AS "discounts"
+      FROM "orders" o WHERE ${where(Order, { status: { $in: SOLD }, paidAt: during }, sold, 'o')} GROUP BY 1`, sold),
+    sql(`
+      SELECT "outletId" AS "_id", ${exactSum('-"qty" * "cost"')} AS "cost"
+      FROM "stockmoves" WHERE ${where(StockMove, { kind: { $in: ['sale', 'sale-return', 'wastage'] }, createdAt: during }, used)} GROUP BY 1`, used),
+    refundsBy({}, during, 'o."outletId"'),
   ]);
   return outlets.map(({ _id, name }) => {
     const s = sales.find((x) => String(x._id) === String(_id)) || { orders: 0, sales: 0, net: 0, discounts: 0 };
@@ -220,7 +278,7 @@ export async function menuPerformance(outlet, from, to) {
       });
     }
   }
-  const orders = Order.find({ outletId, status: { $in: SOLD }, paidAt: { $gte: dayStart(from), $lt: dayEnd(to) } }, 'lines totals taxInclusive').lean().cursor();
+  const orders = Order.find({ outletId, status: { $in: SOLD }, paidAt: { $gte: dayStart(from), $lt: dayEnd(to) } }, 'lines totals taxInclusive').sort({ _id: 1 }).lean().cursor();
   for await (const o of orders) {
     for (const { line: l, amount } of lineShares(o)) {
       const id = `${l.itemId}:${l.variant || ''}`;
@@ -328,6 +386,7 @@ export async function gstFiles(outletId, month) {
 export async function unusualActivity(outletId, from, to, limit) {
   const during = { $gte: dayStart(from), $lt: dayEnd(to) };
   const sold = { outletId, status: { $in: SOLD } };
+  const params = [];
   const [discounted, notes, removed, returned, reopened, reprinted, handled, free] = await Promise.all([
     Order.find({ ...sold, paidAt: during, 'totals.discount': { $gt: 0 } }, 'number invoiceNo createdAt paidAt lines discount totals').lean(),
     AuditLog.find({ outletId, action: 'Discount given', createdAt: { $gte: new Date(dayStart(from).getTime() - 7 * 86400000), $lt: dayEnd(to) } }).sort({ createdAt: -1 }).lean(),
@@ -335,7 +394,7 @@ export async function unusualActivity(outletId, from, to, limit) {
     Order.find({ ...sold, 'refunds.at': during }, 'invoiceNo refunds').lean(),
     AuditLog.find({ outletId, action: 'Bill reopened', createdAt: during }).lean(),
     AuditLog.find({ outletId, action: 'Bill printed again', createdAt: during }).lean(),
-    Order.aggregate([{ $match: { ...sold, paidAt: during } }, { $group: { _id: '$staffName', orders: sum(1) } }]),
+    sql(`SELECT "staffName" AS "_id", count(*) AS "orders" FROM "orders" WHERE ${where(Order, { ...sold, paidAt: during }, params)} GROUP BY 1`, params),
     Order.find({ outletId, status: 'nocharge', 'noCharge.at': during }, 'number noCharge totals.waived').lean(),
   ]);
   const events = [];

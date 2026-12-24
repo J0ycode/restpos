@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import mongoose from 'mongoose';
+import { init } from '../src/db.js';
+import { startTestDb } from './db.js';
 
 const PASSWORD = 'test-password-123';
-let rs, server, base, M, lib, main, naan;
+let db, server, base, M, lib, main, naan;
 const jars = {};
 
 async function call(role, method, path, body) {
@@ -22,15 +22,15 @@ const cash = (o) => ({ payments: [{ mode: 'cash', amount: o.totals.total }] });
 const userId = async (role) => String((await M.User.findOne({ role }))._id);
 
 before(async () => {
-  rs = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
-  process.env.MONGO_URL = rs.getUri('test');
+  db = await startTestDb();
   process.env.JWT_SECRET = 'x'.repeat(40);
-  await mongoose.connect(process.env.MONGO_URL);
   M = await import('../src/models.js');
   lib = await import('../src/lib.js');
   await (await import('../src/seed.js')).seed(PASSWORD);
   server = (await import('../src/app.js')).createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
+  // Every module has its own tables, and all of them are loaded now.
+  await init();
   base = `http://127.0.0.1:${server.address().port}/api`;
   main = await M.Outlet.findOne({ code: 'IN' });
   naan = await M.Item.findOne({ outletId: main._id, code: 'BR02' });
@@ -39,8 +39,7 @@ before(async () => {
 after(async () => {
   server?.closeAllConnections();
   server?.close();
-  await mongoose.disconnect();
-  await rs?.stop();
+  await db?.stop();
 });
 
 test('a cashier cannot grow a discount by removing items afterwards', async () => {
@@ -228,6 +227,16 @@ test('guest orders: one key makes one order, a later phone waits for staff, and 
   const tracks = await Promise.all([1, 2, 3].map(() => ok('guest', 'POST', `/public/store/${slug}/orders`, web)));
   assert.equal(new Set(tracks.map((x) => x.track)).size, 1);
   assert.equal(await M.Order.countDocuments({ guestKeys: web.key }), 1);
+
+  // The same request arriving several times at once adds its dishes once, on a free table and on an open bill.
+  const busy = await M.Table.findOne({ outletId: main._id, name: 'F2' });
+  for (const total of [1, 2]) {
+    const twin = { lines, key: randomUUID() };
+    const links = await Promise.all([1, 2, 3, 4, 5].map(() => ok('guest', 'POST', `/public/table/${busy.token}/orders`, twin)));
+    assert.equal(new Set(links.map((x) => x.track)).size, 1);
+    const bills = await M.Order.find({ outletId: main._id, tableId: busy._id });
+    assert.deepEqual(bills.map((b) => b.lines.length), [total]);
+  }
 
   const table = await M.Table.findOne({ outletId: main._id, name: 'R4' });
   const url = `/public/table/${table.token}/orders`;

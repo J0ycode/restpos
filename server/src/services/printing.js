@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto';
-import mongoose from 'mongoose';
+import { isDuplicate, model, Schema } from '../db.js';
 import { istDate, publish } from '../lib.js';
 import { Order, Outlet } from '../models.js';
 import { billSlip, kotSlip, ticketLines } from './escpos.js';
 import { onOrderChange } from './orders.js';
 
-const { Schema, model } = mongoose;
 const Id = Schema.Types.ObjectId;
 export const BILLS = '*bills';
 const jobSchema = new Schema({
@@ -29,7 +28,7 @@ export async function addJob(outlet, printer, { key, label, data, status = 'wait
   try {
     await PrintJob.create({ outletId: outlet._id, key, name: printer.name, host: printer.host, label, data, status, error });
   } catch (e) {
-    if (e.code === 11000) return;
+    if (isDuplicate(e)) return;
     throw e;
   }
   if (status === 'failed' || !helperRuns(outlet._id)) publish(outlet._id, 'data', { path: '/print' });
@@ -41,6 +40,8 @@ export async function printAlerts(outletId) {
   const jobs = await PrintJob.find({ outletId, $or: [{ status: 'failed' }, { status: { $in: ['waiting', 'sending'] }, ...stuck }] }, 'name label error status createdAt').sort({ createdAt: 1 }).limit(100).lean();
   return jobs.map(({ status, error, ...j }) => ({ ...j, failed: status === 'failed', error: status !== 'failed' && !on ? 'The print helper is off' : error || 'The printer is not answering' }));
 }
+/** An id begins with the second it was made. */
+const addedAt = (id) => parseInt(id.slice(0, 8), 16) * 1000;
 const nameOf = (o) => o.tableName || `#${o.number}`;
 
 export async function printKot(outlet, order, kotNo, { copy = false, status, error } = {}) {
@@ -48,7 +49,7 @@ export async function printKot(outlet, order, kotNo, { copy = false, status, err
   for (const station of new Set(lines.map((l) => l.station))) {
     for (const p of outlet.printers.filter((x) => x.use === station)) {
       // A printer added just now must not print food that was sent before it was there.
-      if (!copy && p._id.getTimestamp() > lines[0].sentAt) continue;
+      if (!copy && addedAt(p._id) > lines[0].sentAt) continue;
       // Ticket numbers start again each day, and stay with the food when orders are merged or split.
       const key = copy ? undefined : `kot:${istDate(lines[0].sentAt)}:${kotNo}:${station}:${p._id}`;
       await addJob(outlet, p, { key, status, error, label: `Kitchen ticket ${kotNo} for ${nameOf(order)}`, data: kotSlip(order, kotNo, station, { width: p.width, copy }) });

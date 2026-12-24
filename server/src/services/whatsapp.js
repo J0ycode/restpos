@@ -1,8 +1,7 @@
-import mongoose from 'mongoose';
+import { isDuplicate, model, Schema } from '../db.js';
 import { fail } from '../lib.js';
 import { onOrderChange } from './orders.js';
 
-const { Schema, model } = mongoose;
 const Id = Schema.Types.ObjectId;
 const env = (k) => process.env[k] || '';
 const sentSchema = new Schema({
@@ -67,7 +66,7 @@ onOrderChange(async (outlet, o) => {
     try {
       m = await GuestMessage.create({ outletId: outlet._id, orderId: o._id, kind, to: o.customer.phone });
     } catch (e) {
-      if (e.code === 11000) continue;
+      if (isDuplicate(e)) continue;
       throw e;
     }
     try {

@@ -1,7 +1,7 @@
 import { Router } from 'express';
-import mongoose from 'mongoose';
 import { z } from 'zod';
 import { TAX_RATES } from '../../../shared/billing.js';
+import { model as modelNamed, newId } from '../db.js';
 import { allow, audit, fail, idParam, parse, publish, token, tx, zDate, zId, zMoney, zName, zOptId, zPhone, zText, zPast } from '../lib.js';
 import * as M from '../models.js';
 import { checkCombos } from '../services/combos.js';
@@ -60,14 +60,14 @@ function crud(path, { model, schema, read = [], write = ['manager'], sort = { na
 }
 
 // Looked up by name when needed, so this file and the stock module never import each other.
-const openPurchaseOrder = (d, match) => mongoose.model('PurchaseOrder').exists({ outletId: d.outletId, status: { $in: ['draft', 'sent', 'part'] }, ...match });
+const openPurchaseOrder = (d, match, s) => modelNamed('PurchaseOrder').exists({ outletId: d.outletId, status: { $in: ['draft', 'sent', 'part'] }, ...match }).session(s);
 
 const everyone = ['manager', 'cashier', 'captain', 'kitchen'];
 crud('/categories', {
   model: M.Category, read: everyone, sort: { sort: 1, name: 1 }, schema: z.object({ name: zName, sort: z.number().int().default(0) }),
-  beforeDelete: async (d) => {
-    if (await M.Item.exists({ categoryId: d._id })) fail(409, 'Move or delete the items in this category first');
-    await MenuSchedule.updateMany({ outletId: d.outletId }, { $pull: { categoryIds: d._id } });
+  beforeDelete: async (d, _req, s) => {
+    if (await M.Item.exists({ categoryId: d._id }).session(s)) fail(409, 'Move or delete the items in this category first');
+    await MenuSchedule.updateMany({ outletId: d.outletId }, { $pull: { categoryIds: d._id } }, { session: s });
   },
 });
 crud('/menu-schedules', {
@@ -89,8 +89,8 @@ crud('/addons', {
     if (d.max && d.min > d.max) fail(400, 'The least a guest must choose is more than the most they can choose');
     if (d.options && d.min > d.options.length) fail(400, 'Guests cannot choose more options than you have added');
   },
-  beforeDelete: async (d) => {
-    const used = await M.Item.findOne({ outletId: d.outletId, addonGroupIds: d._id }, 'name').lean();
+  beforeDelete: async (d, _req, s) => {
+    const used = await M.Item.findOne({ outletId: d.outletId, addonGroupIds: d._id }, 'name').session(s).lean();
     if (used) fail(409, `${used.name} still uses these add-ons. Remove them from the item first.`);
   },
 });
@@ -149,7 +149,7 @@ r.delete('/items/:id/photo', allow('manager'), async (req, res) => {
 crud('/tables', {
   model: M.Table, read: everyone, sort: { area: 1, name: 1 }, onCreate: () => ({ token: token() }),
   schema: z.object({ name: zName, area: zName, seats: z.number().int().min(1).max(100) }),
-  beforeDelete: async (d) => (await M.Order.exists({ tableId: d._id, status: { $in: ['open', 'billed'] } })) && fail(409, 'This table has an open order'),
+  beforeDelete: async (d, _req, s) => (await M.Order.exists({ tableId: d._id, status: { $in: ['open', 'billed'] } }).session(s)) && fail(409, 'This table has an open order'),
 });
 r.post('/tables/:id/new-code', allow('manager'), async (req, res) => {
   const d = await M.Table.findOneAndUpdate({ _id: idParam(req), outletId: req.outletId }, { token: token() }, { returnDocument: 'after' });
@@ -173,9 +173,9 @@ crud('/customers', {
   schema: z.object({
     name: zName, phone: zPhone.transform((s) => s.replace(/\s/g, '')), email: zText().optional(), address: zText(300).optional(), birthday: zOptDate, notes: zText(400).optional(),
   }),
-  beforeDelete: async (d) => {
+  beforeDelete: async (d, _req, s) => {
     if (d.due > 0) fail(409, 'This customer still owes money');
-    if (await M.Order.exists({ outletId: d.outletId, customerId: d._id, status: { $in: ['open', 'billed'] } })) fail(409, 'This customer has an open order');
+    if (await M.Order.exists({ outletId: d.outletId, customerId: d._id, status: { $in: ['open', 'billed'] } }).session(s)) fail(409, 'This customer has an open order');
   },
 });
 crud('/reservations', {
@@ -193,17 +193,17 @@ crud('/materials', {
   beforeEdit: async (old, d) => {
     if (d.unit && d.unit !== old.unit && (await M.StockMove.exists({ materialId: old._id }))) fail(409, `This material already has stock history in ${old.unit}. Add a new material for the other unit.`);
   },
-  beforeDelete: async (d) => {
-    if (await M.Item.exists({ 'recipe.materialId': d._id })) fail(409, 'A recipe still uses this material');
-    if (await mongoose.model('Prep').exists({ outletId: d.outletId, $or: [{ materialId: d._id }, { 'inputs.materialId': d._id }] })) fail(409, 'A prep recipe still uses this material');
-    if (await openPurchaseOrder(d, { 'lines.materialId': d._id })) fail(409, 'An open purchase order includes this material');
+  beforeDelete: async (d, _req, s) => {
+    if (await M.Item.exists({ 'recipe.materialId': d._id }).session(s)) fail(409, 'A recipe still uses this material');
+    if (await modelNamed('Prep').exists({ outletId: d.outletId, $or: [{ materialId: d._id }, { 'inputs.materialId': d._id }] }).session(s)) fail(409, 'A prep recipe still uses this material');
+    if (await openPurchaseOrder(d, { 'lines.materialId': d._id }, s)) fail(409, 'An open purchase order includes this material');
   },
 });
 crud('/suppliers', {
   model: M.Supplier, schema: z.object({ name: zName, phone: zText(20).optional(), gstin: zText(20).optional(), address: zText(300).optional() }),
-  beforeDelete: async (d) => {
+  beforeDelete: async (d, _req, s) => {
     if (d.due > 0) fail(409, 'You still owe this supplier money');
-    if (await openPurchaseOrder(d, { supplierId: d._id })) fail(409, 'This supplier has an open purchase order');
+    if (await openPurchaseOrder(d, { supplierId: d._id }, s)) fail(409, 'This supplier has an open purchase order');
   },
 });
 crud('/expenses', {
@@ -232,21 +232,21 @@ r.post('/menu/copy', allow(), async (req, res) => {
     const map = new Map();
     for (const Model of [M.Category, M.AddonGroup]) {
       for (const d of await Model.find({ outletId: req.outletId }).session(session).lean()) {
-        const { _id, createdAt, updatedAt, __v, ...rest } = d;
+        const { _id, createdAt, updatedAt, ...rest } = d;
         const existing = Model === M.Category && (await Model.findOne({ outletId: toOutletId, name: d.name }).session(session));
         const [made] = existing ? [existing] : await Model.create([{ ...rest, outletId: toOutletId }], { session });
         map.set(String(_id), made._id);
       }
     }
     const items = await M.Item.find({ outletId: req.outletId }).session(session).lean();
-    const made = new Map(items.map((i) => [String(i._id), new mongoose.Types.ObjectId()]));
+    const made = new Map(items.map((i) => [String(i._id), newId()]));
     const photos = new Map();
     for (const p of await M.ItemPhoto.find({ outletId: req.outletId }).session(session)) {
       const [copy] = await M.ItemPhoto.create([{ outletId: toOutletId, itemId: made.get(String(p.itemId)), data: p.data }], { session });
       photos.set(String(p._id), copy._id);
     }
     // Recipes point at this outlet's stock, so they are not copied.
-    await M.Item.insertMany(items.map(({ _id, createdAt, updatedAt, __v, photo, ...i }) => ({
+    await M.Item.insertMany(items.map(({ _id, createdAt, updatedAt, photo, ...i }) => ({
       ...i, _id: made.get(String(_id)), photo: photos.get(String(photo)), combo: (i.combo || []).map((p) => ({ ...p, itemId: made.get(String(p.itemId)) })), outletId: toOutletId, categoryId: map.get(String(i.categoryId)), addonGroupIds: i.addonGroupIds.map((g) => map.get(String(g))).filter(Boolean), recipe: [],
     })), { session });
     return items.length;

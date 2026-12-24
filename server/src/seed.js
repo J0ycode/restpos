@@ -1,13 +1,13 @@
 // Fills an EMPTY database with a demo restaurant. Refuses to touch one that already has data.
 import { fileURLToPath } from 'node:url';
-import mongoose from 'mongoose';
 import { config } from './config.js';
+import { connect, disconnect, init } from './db.js';
 import { hashPassword, istDate, token } from './lib.js';
 import * as M from './models.js';
 
 export async function seed(password) {
+  await init();
   if (await M.Outlet.exists({})) throw new Error('The database already has data. Seed skipped.');
-  await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
   const [main, second] = await M.Outlet.create([
     { name: 'Neem Street Kitchen, Indiranagar', code: 'IN', slug: 'neem-indiranagar', address: '12 Neem Street, Indiranagar, Bengaluru', phone: '080 4000 1000', upiId: 'demo@example', footer: 'Thank you. See you again soon.', servicePct: 5, packagingFee: 2000, deliveryFee: 4000, markup: { pickup: 0, delivery: 5, aggregator: 20 }, stations: ['Kitchen', 'Tandoor', 'Bar'] },
     { name: 'Neem Street Kitchen, Jayanagar', code: 'JN', slug: 'neem-jayanagar', address: '4 Lake Road, Jayanagar, Bengaluru', phone: '080 4000 2000', stations: ['Kitchen'] },
@@ -69,7 +69,7 @@ export async function seed(password) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (!process.env.SEED_PASSWORD) throw new Error('SEED_PASSWORD is not set. Run "npm run setup" first.');
-  await mongoose.connect(config.mongoUrl, { serverSelectionTimeoutMS: 5000 });
+  await connect(config.databaseUrl, { timeout: 5000 });
   try {
     await seed(process.env.SEED_PASSWORD);
     console.log('Demo data added. Sign in as owner with SEED_PASSWORD from server/.env');
@@ -77,5 +77,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error(e.message);
     process.exitCode = 1;
   }
-  await mongoose.disconnect();
+  await disconnect();
 }

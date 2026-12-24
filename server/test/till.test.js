@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import mongoose from 'mongoose';
 import { computeTotals, equalParts, lastRound, lineOff, quickAdd } from '../../shared/billing.js';
+import { init } from '../src/db.js';
+import { startTestDb } from './db.js';
 
 const PASSWORD = 'test-password-123';
-let rs, server, base, M, lib, main, second, items, tables;
+let db, server, base, M, lib, main, second, items, tables;
 const jars = {};
 
 async function call(role, method, path, body, { outlet = main?._id, headers = {}, raw } = {}) {
@@ -27,10 +27,8 @@ const stock = async (name) => (await M.Material.findOne({ outletId: main._id, na
 const table = (n) => tables.find((t) => t.name === n);
 
 before(async () => {
-  rs = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
-  process.env.MONGO_URL = rs.getUri('test');
+  db = await startTestDb();
   process.env.JWT_SECRET = 'x'.repeat(40);
-  await mongoose.connect(process.env.MONGO_URL);
   M = await import('../src/models.js');
   lib = await import('../src/lib.js');
   const { seed } = await import('../src/seed.js');
@@ -38,6 +36,8 @@ before(async () => {
   const { createApp } = await import('../src/app.js');
   server = createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
+  // Every module has its own tables, and all of them are loaded now.
+  await init();
   base = `http://127.0.0.1:${server.address().port}/api`;
   main = await M.Outlet.findOne({ code: 'IN' });
   second = await M.Outlet.findOne({ code: 'JN' });
@@ -53,8 +53,7 @@ before(async () => {
 after(async () => {
   server?.closeAllConnections();
   server?.close();
-  await mongoose.disconnect();
-  await rs?.stop();
+  await db?.stop();
 });
 
 const pay = (o, mode = 'cash') => ({ payments: [{ mode, amount: o.totals.total }] });

@@ -1,13 +1,12 @@
 import { Router } from 'express';
 import { offersReady, sendOffer } from '../services/whatsapp.js';
 import { rateLimit } from 'express-rate-limit';
-import mongoose from 'mongoose';
 import { z } from 'zod';
+import { model, Schema, sql } from '../db.js';
 import { allow, audit, fail, idParam, istDate, parse, publish, sign, token, tx, zMoney, zName, zPhone, zText } from '../lib.js';
 import { Coupon, Customer, Order, Outlet, Reservation } from '../models.js';
 import { outletBySlug } from '../services/orders.js';
 
-const { Schema, model } = mongoose;
 const Id = Schema.Types.ObjectId;
 const outletId = { type: Id, ref: 'Outlet', required: true, index: true };
 const stamped = { timestamps: true };
@@ -61,10 +60,11 @@ export const allowOffers = (id, phone, source) => Consent.updateOne(
 async function yearSpend(id) {
   const since = new Date();
   since.setFullYear(since.getFullYear() - 1);
-  const rows = await Order.aggregate([
-    { $match: { outletId: id, status: { $in: ['paid', 'refunded'] }, paidAt: { $gte: since }, customerId: { $ne: null } } },
-    { $group: { _id: '$customerId', spend: { $sum: { $subtract: ['$totals.total', { $sum: '$refunds.amount' }] } } } },
-  ]);
+  const rows = await sql(`
+    SELECT o."customerId" AS "_id",
+      COALESCE(sum((o."totals"->>'total')::float8 - (SELECT COALESCE(sum((f->>'amount')::float8), 0) FROM jsonb_array_elements(o."refunds") AS f)), 0) AS "spend"
+    FROM "orders" o WHERE o."outletId" = $1 AND o."status" IN ('paid', 'refunded') AND o."paidAt" >= $2::timestamptz AND o."customerId" IS NOT NULL
+    GROUP BY 1`, [id, since]);
   return new Map(rows.map((x) => [String(x._id), x.spend]));
 }
 const tierOf = (tiers, spend) => tiers.filter((t) => spend >= t.minSpend).sort((a, b) => b.minSpend - a.minSpend)[0]?.name || '';
@@ -189,7 +189,7 @@ const findCampaign = async (req) => (await Campaign.findOne({ _id: idParam(req),
 r.get('/campaigns', manager, async (req, res) => {
   const [list, counts] = await Promise.all([
     Campaign.find({ outletId: req.outletId }).sort({ createdAt: -1 }).limit(100).lean(),
-    CampaignMessage.aggregate([{ $match: { outletId: req.outletId } }, { $group: { _id: '$campaignId', total: { $sum: 1 }, done: { $sum: { $cond: [{ $in: ['$status', ['opened', 'sent']] }, 1, 0] } } } }]),
+    sql(`SELECT "campaignId" AS "_id", count(*) AS "total", count(*) FILTER (WHERE "status" IN ('opened', 'sent')) AS "done" FROM "campaignmessages" WHERE "outletId" = $1 GROUP BY 1`, [req.outletId]),
   ]);
   const by = new Map(counts.map((c) => [String(c._id), c]));
   res.json(list.map((c) => ({ ...c, total: by.get(String(c._id))?.total || 0, done: by.get(String(c._id))?.done || 0 })));

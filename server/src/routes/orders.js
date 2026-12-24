@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { allocate, lineOff } from '../../../shared/billing.js';
+import { isDuplicate } from '../db.js';
 import { allow, dayEnd, dayStart, fail, idParam, isManager, istDate, parse, publish, tx, zDate, zId, zMoney, zName, zOptId, zPhone, zText } from '../lib.js';
 import { Coupon, Customer, Order, Table } from '../models.js';
 import { comboStatus } from '../services/combos.js';
@@ -89,7 +90,7 @@ r.post('/orders', floor, async (req, res) => {
       return o;
     });
   } catch (e) {
-    if (e.code !== 11000 || !/clientId/.test(e.message)) throw e;
+    if (!isDuplicate(e, 'clientId')) throw e;
     order = await Order.findOne({ outletId: req.outletId, clientId: b.clientId });
     sameSend(order.sentAs, b);
   }
@@ -298,7 +299,7 @@ r.post('/orders/:id/move', floor, async (req, res) => {
 });
 r.post('/orders/:id/merge', floor, async (req, res) => {
   const { fromId } = parse(z.object({ fromId: zId }), req.body);
-  if (fromId === req.params.id) fail(400, 'Choose a different order');
+  if (fromId === idParam(req)) fail(400, 'Choose a different order');
   res.json(await withOrder(req.outlet, idParam(req), async (o, s) => {
     const from = await Order.findOne({ _id: fromId, outletId: req.outletId, status: 'open' }).session(s);
     if (!from) fail(409, 'Only open orders can be merged');
@@ -409,7 +410,7 @@ r.get('/kitchen', allow('manager', 'kitchen', 'captain', 'cashier'), async (req,
   }
   res.json([...tickets.values()].sort((a, b) => a.sentAt - b.sentAt));
 });
-const zDish = z.string().regex(/^[a-f\d]{24}(:\d{1,2})?$/i, 'Invalid id');
+const zDish = z.string().regex(/^[a-f\d]{24}(:\d{1,2})?$/i, 'Invalid id').toLowerCase();
 r.post('/kitchen/:id', allow('manager', 'kitchen', 'captain'), async (req, res) => {
   const b = parse(z.object({ lineIds: z.array(zDish).min(1), status: z.enum(['preparing', 'ready', 'served']) }), req.body);
   let done;

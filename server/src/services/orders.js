@@ -1,4 +1,5 @@
 import { AGGREGATORS, channelKey, computeTotals, priceLine } from '../../../shared/billing.js';
+import { isDuplicate, sql } from '../db.js';
 import { fail, isManager, istDate, nextSeq, publish, token, tx } from '../lib.js';
 import { AddonGroup, AuditLog, CashMove, Coupon, Customer, Item, Order, Outlet, Register, Table } from '../models.js';
 import { closedCategories } from '../modules/setup.js';
@@ -311,11 +312,18 @@ export async function acceptOrder(order, outlet, by, session) {
 export async function guestOrder(outlet, data) {
   const { type, channel, tableId, choices, customer, externalId, prepaid, key, link: known, updates } = data;
   // A phone that lost the reply sends the same key again, and gets the order it already placed.
-  const same = () => key && Order.findOne({ outletId: outlet._id, guestKeys: key });
+  const same = (session) => key && Order.findOne({ outletId: outlet._id, guestKeys: key }).session(session);
   const linkOf = (o) => o.guestLinks.find((g) => g.keys.includes(key))?.token || o.trackToken;
   const before = await same();
   if (before) return { order: before, track: linkOf(before) };
   const place = () => tx(async (session) => {
+    // Two copies of one request can arrive together. The one that had to wait finds the other's dishes here.
+    const twin = await same(session);
+    if (twin) {
+      track = linkOf(twin);
+      repeat = true;
+      return twin;
+    }
     const lines = await buildLines(outlet, choices, {
       type, channel, status: 'requested', publicOnly: !AGGREGATORS.includes(channel),
     }, session);
@@ -347,13 +355,15 @@ export async function guestOrder(outlet, data) {
   });
   let order;
   let track;
+  let repeat = false;
   try {
     order = await place();
   } catch (e) {
-    if (e.code !== 11000 || !/guestKeys/.test(e.message)) throw e;
+    if (!isDuplicate(e, 'guestKeys')) throw e;
     const placed = await same();
     return { order: placed, track: linkOf(placed) };
   }
+  if (repeat) return { order, track };
   publish(outlet._id, 'incoming', { id: String(order._id), channel, label: order.tableName || `#${order.number}` });
   return { order, track };
 }
@@ -364,10 +374,10 @@ export const outletBySlug = (slug) => Outlet.findOne({ slug });
 
 /** Item ids by number sold over the last 30 days, best seller first. */
 export async function bestSellers(outletId) {
-  const rows = await Order.aggregate([
-    { $match: { outletId, status: { $in: [...ACTIVE, 'paid', 'refunded'] }, createdAt: { $gte: new Date(Date.now() - 30 * 86400000) } } },
-    { $unwind: '$lines' }, { $match: { 'lines.status': { $nin: ['void', 'requested'] } } },
-    { $group: { _id: '$lines.itemId', qty: { $sum: '$lines.qty' } } }, { $sort: { qty: -1, _id: 1 } }, { $limit: 24 },
-  ]);
+  const rows = await sql(`
+    SELECT l->>'itemId' AS "_id" FROM "orders" o CROSS JOIN LATERAL jsonb_array_elements(o."lines") AS l
+    WHERE o."outletId" = $1 AND o."status" = ANY($2::text[]) AND o."createdAt" >= $3::timestamptz AND COALESCE(l->>'status', '') NOT IN ('void', 'requested')
+    GROUP BY 1 ORDER BY COALESCE(sum((l->>'qty')::float8), 0) DESC, 1 NULLS FIRST LIMIT 24`,
+  [outletId, [...ACTIVE, 'paid', 'refunded'], new Date(Date.now() - 30 * 86400000)]);
   return rows.map((x) => x._id);
 }

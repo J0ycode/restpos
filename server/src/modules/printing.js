@@ -88,7 +88,7 @@ publicRouter.get('/print/jobs', helperLimit, async (req, res) => {
       { status: 'sending', sentAt: new Date() }, { sort: { createdAt: 1 } },
     ).lean();
     if (!j) break;
-    const data = Buffer.from(j.data.buffer);
+    const data = j.data;
     jobs.push({ id: j._id, host: j.host, data: (j.maybe || j.status === 'sending' ? Buffer.concat([repeatNote(), data]) : data).toString('base64') });
   }
   res.json(jobs);

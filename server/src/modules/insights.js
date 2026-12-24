@@ -1,13 +1,12 @@
 import { createHash } from 'node:crypto';
 import { Router } from 'express';
-import mongoose from 'mongoose';
 import { z } from 'zod';
 import { AGGREGATORS } from '../../../shared/billing.js';
+import { isDuplicate, model, Schema } from '../db.js';
 import { allow, audit, dayEnd, dayStart, fail, istDate, parse, tx, zDate, zName, zText } from '../lib.js';
 import { CashMove, Order, Register } from '../models.js';
 import { COMPARE, compareReports, daysBetween, gstFiles, menuPerformance, outletSummary, runReport, SOLD, unusualActivity } from '../services/reports.js';
 
-const { Schema, model } = mongoose;
 const outletId = { type: Schema.Types.ObjectId, ref: 'Outlet', required: true };
 const dayCloseSchema = new Schema({ outletId, date: { type: String, required: true }, lockedBy: String, note: String, snapshot: Schema.Types.Mixed }, { timestamps: true });
 dayCloseSchema.index({ outletId: 1, date: 1 }, { unique: true });
@@ -105,7 +104,7 @@ r.post('/insights/day-close', manager, async (req, res) => {
   try {
     await DayClose.create({ outletId: req.outletId, date: b.date, lockedBy: req.user.name, note: b.note, snapshot });
   } catch (e) {
-    if (e.code === 11000) fail(409, 'This day is already locked');
+    if (isDuplicate(e)) fail(409, 'This day is already locked');
     throw e;
   }
   await audit(req, 'Day locked', `${b.date}: ${(snapshot.sales.total / 100).toFixed(2)}`);

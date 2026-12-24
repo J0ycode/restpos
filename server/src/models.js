@@ -1,6 +1,5 @@
-import mongoose from 'mongoose';
+import { model, Schema } from './db.js';
 
-const { Schema, model } = mongoose;
 const Id = Schema.Types.ObjectId;
 const outletId = { type: Id, ref: 'Outlet', required: true, index: true };
 const S = (def, indexes = []) => {

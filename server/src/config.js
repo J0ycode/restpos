@@ -12,7 +12,7 @@ export const config = {
   port: Number(process.env.PORT || 4100),
   // While developing, only this computer can connect, because the demo accounts have an easy password.
   host: process.env.HOST || (process.env.NODE_ENV === 'production' ? undefined : '127.0.0.1'),
-  mongoUrl: need('MONGO_URL'),
+  databaseUrl: need('DATABASE_URL'),
   jwtSecret: need('JWT_SECRET'),
   cookieSecure: process.env.COOKIE_SECURE === 'true',
   production: process.env.NODE_ENV === 'production',

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { isDuplicate, sql, where } from '../db.js';
 import { allow, audit, dayEnd, dayStart, fail, idParam, isManager, istDate, parse, tx, zDate, zId, zMoney, zName, zText, zPast } from '../lib.js';
 import * as M from '../models.js';
 import { cashMove } from '../services/orders.js';
@@ -84,8 +85,8 @@ r.post('/materials/:id/transfer', allow(), async (req, res) => {
 /* ---- cash register ---- */
 const NOTES = [500, 200, 100, 50, 20, 10];
 const expected = async (reg, session = null) => {
-  const [t] = await M.CashMove.aggregate([{ $match: { registerId: reg._id } }, { $group: { _id: null, sum: { $sum: '$amount' } } }]).session(session);
-  return reg.openingCash + (t?.sum || 0);
+  const [t] = await sql('SELECT COALESCE(sum("amount"), 0) AS "sum" FROM "cashmoves" WHERE "registerId" = $1', [reg._id], session);
+  return reg.openingCash + t.sum;
 };
 /** Pay cash out of the open drawer, never more than it should hold. */
 async function takeCash(req, { kind, amount, ref }, s) {
@@ -113,7 +114,7 @@ r.post('/register/open', till, async (req, res) => {
   try {
     res.status(201).json(await M.Register.create({ outletId: req.outletId, openingCash, openedBy: req.user.name, open: true }));
   } catch (e) {
-    if (e.code === 11000) fail(409, 'The register is already open');
+    if (isDuplicate(e)) fail(409, 'The register is already open');
     throw e;
   }
 });
@@ -239,7 +240,7 @@ r.post('/payroll', manager, async (req, res) => {
   try {
     res.status(201).json(await M.Payslip.create({ ...b, outletId: req.outletId, name: u.name, salary: u.salary, days, payable, net, paidAt: new Date() }));
   } catch (e) {
-    if (e.code === 11000) fail(409, 'This salary is already paid');
+    if (isDuplicate(e)) fail(409, 'This salary is already paid');
     throw e;
   }
   await audit(req, 'Salary paid', `${u.name} ${b.month}: ${(net / 100).toFixed(2)}`);
@@ -256,20 +257,24 @@ r.get('/reports/:name', manager, async (req, res) => {
 r.get('/dashboard', manager, async (req, res) => {
   const today = istDate();
   const sold = { outletId: req.outletId, status: { $in: ['paid', 'refunded'] }, paidAt: { $gte: dayStart(today), $lt: dayEnd(today) } };
-  const total = async (match) => (await M.Order.aggregate([{ $match: match }, { $group: { _id: null, sales: { $sum: '$totals.total' }, orders: { $sum: 1 } } }]))[0] || { sales: 0, orders: 0 };
-  const [back] = await refundsBy({ outletId: req.outletId }, sold.paidAt, null);
+  const total = async (match) => {
+    const params = [];
+    const [t] = await sql(`SELECT COALESCE(sum((o."totals"->>'total')::float8), 0) AS "sales", count(*) AS "orders" FROM "orders" o WHERE ${where(M.Order, match, params, 'o')}`, params);
+    return t;
+  };
+  const [back] = await refundsBy({ outletId: req.outletId }, sold.paidAt);
   const weekAgo = istDate(new Date(Date.now() - 7 * 86400000));
   const outlets = req.user.role === 'owner' ? await M.Outlet.find({}, 'name').lean() : [];
-  const [now, before, open, hourly, items, low, credit, compare] = await Promise.all([
+  const [now, before, open, hourly, items, low, [credit], compare] = await Promise.all([
     total(sold),
     total({ ...sold, paidAt: { $gte: dayStart(weekAgo), $lt: new Date(Date.now() - 7 * 86400000) } }),
-    M.Order.aggregate([{ $match: { outletId: req.outletId, status: { $in: ['open', 'billed'] } } }, { $group: { _id: null, count: { $sum: 1 }, total: { $sum: '$totals.total' } } }]),
+    total({ outletId: req.outletId, status: { $in: ['open', 'billed'] } }),
     runReport('hourly', req.outletId, today, today), runReport('items', req.outletId, today, today),
     M.Material.find({ outletId: req.outletId, $expr: { $lte: ['$stock', '$minStock'] } }, 'name unit stock minStock').sort({ name: 1 }).lean(),
-    M.Customer.aggregate([{ $match: { outletId: req.outletId, due: { $gt: 0 } } }, { $group: { _id: null, total: { $sum: '$due' } } }]),
+    sql('SELECT COALESCE(sum("due"), 0) AS "total" FROM "customers" WHERE "outletId" = $1 AND "due" > 0', [req.outletId]),
     Promise.all(outlets.map(async (o) => ({ name: o.name, ...(await total({ ...sold, outletId: o._id })) }))),
   ]);
-  res.json({ now: { ...now, refunds: back?.amount || 0 }, before, open: open[0] || { count: 0, total: 0 }, hourly: hourly.rows, items: items.rows.slice(0, 8), low, credit: credit[0]?.total || 0, compare });
+  res.json({ now: { ...now, refunds: back?.amount || 0 }, before, open: { count: open.orders, total: open.sales }, hourly: hourly.rows, items: items.rows.slice(0, 8), low, credit: credit.total, compare });
 });
 
 export default r;

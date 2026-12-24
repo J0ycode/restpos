@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import helmet from 'helmet';
 import { config } from './config.js';
+import { isDuplicate } from './db.js';
 import { HttpError, requireOutlet, requireUser } from './lib.js';
 import admin from './routes/admin.js';
 import backoffice from './routes/backoffice.js';
@@ -45,8 +46,8 @@ export function createApp() {
 
   app.use((err, _req, res, _next) => {
     if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
-    if (err.code === 11000) {
-      const key = Object.keys(err.keyPattern || {}).filter((k) => k !== 'outletId')[0];
+    if (isDuplicate(err)) {
+      const key = err.fields.find((k) => k !== 'outletId');
       return res.status(409).json({ error: `That ${FIELD[key] || 'record'} is already in use` });
     }
     if (err.type === 'entity.parse.failed' || err.type === 'entity.too.large') return res.status(err.status).json({ error: 'The request could not be read' });

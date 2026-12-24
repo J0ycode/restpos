@@ -1,9 +1,8 @@
-import mongoose from 'mongoose';
+import { isDuplicate, model, Schema } from '../db.js';
 import { audit, fail, HttpError, publish } from '../lib.js';
 import { Order, Outlet } from '../models.js';
 import { billOrder, onOrderChange, recalc, settle, withOrder } from './orders.js';
 
-const { Schema, model } = mongoose;
 const Id = Schema.Types.ObjectId;
 const DAY = 86400000;
 const env = (k) => process.env[k] || '';
@@ -109,7 +108,7 @@ export async function linkFor(order, track) {
   try {
     link = await PayLink.create({ outletId: order.outletId, orderId: order._id, amount, live: true });
   } catch (e) {
-    if (e.code !== 11000) throw e;
+    if (!isDuplicate(e)) throw e;
     fail(409, 'The payment page is being prepared. Try again in a moment.');
   }
   try {

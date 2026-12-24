@@ -9,12 +9,12 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import mongoose from 'mongoose';
+import { connect, disconnect, init, models, sql } from '../src/db.js';
+import { startTestDb } from './db.js';
 
 const PASSWORD = 'test-password-123';
 const SECRET = 'webhook-secret';
-let rs, server, fake, base, M, main, dir, pay, P;
+let db, server, fake, base, M, main, dir, pay, P;
 const jars = {};
 const items = {};
 const links = new Map();
@@ -87,19 +87,20 @@ before(async () => {
   fake = http.createServer(standIn).listen(0, '127.0.0.1');
   await new Promise((r) => fake.once('listening', r));
   const url = `http://127.0.0.1:${fake.address().port}`;
-  rs = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
+  db = await startTestDb();
   Object.assign(process.env, {
-    MONGO_URL: rs.getUri('test'), JWT_SECRET: 'x'.repeat(40), NODE_ENV: 'production', PUBLIC_URL: 'https://eat.example', BACKUP_DIR: dir,
+    JWT_SECRET: 'x'.repeat(40), NODE_ENV: 'production', PUBLIC_URL: 'https://eat.example', BACKUP_DIR: dir,
     RAZORPAY_URL: url, RAZORPAY_KEY_ID: 'rzp_test_x', RAZORPAY_KEY_SECRET: 'shh', RAZORPAY_WEBHOOK_SECRET: SECRET,
     WHATSAPP_URL: url, WHATSAPP_TOKEN: 'tok', WHATSAPP_PHONE_ID: '555', WHATSAPP_ORDER_TEMPLATE: 'order_update', WHATSAPP_OFFER_TEMPLATE: 'offer',
   });
-  await mongoose.connect(process.env.MONGO_URL);
   M = await import('../src/models.js');
   pay = await import('../src/services/razorpay.js');
   P = await import('../src/services/printing.js');
   await (await import('../src/seed.js')).seed(PASSWORD);
   server = (await import('../src/app.js')).createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
+  // Every module has its own tables, and all of them are loaded now.
+  await init();
   base = `http://127.0.0.1:${server.address().port}/api`;
   main = await M.Outlet.findOne({ code: 'IN' });
   for (const i of await M.Item.find({ outletId: main._id })) items[i.code] = i;
@@ -110,8 +111,7 @@ after(async () => {
   server?.close();
   fake?.closeAllConnections();
   fake?.close();
-  await mongoose.disconnect();
-  await rs?.stop();
+  await db?.stop();
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -368,20 +368,38 @@ test('a full backup restores to the same data, and a damaged one is refused', as
   const B = await import('../src/services/backups.js');
   await until('orders settle', async () => !(await P.PrintJob.exists({ status: 'sending' })));
   assert.equal((await call('manager', 'POST', '/backups')).status, 403);
+  const everything = async () => {
+    const out = {};
+    for (const { table } of Object.values(models)) out[table] = (await sql(`SELECT to_jsonb(t) AS row FROM "${table}" t ORDER BY t."_id"`)).map((x) => x.row);
+    return out;
+  };
+  // Read first, because making a backup is itself recorded afterwards.
+  const saved = await everything();
+  for (const t of ['orders', 'users', 'items', 'counters', 'outlets', 'materials']) assert.ok(saved[t].length, t);
   const { files } = await ok('owner', 'POST', '/backups');
   assert.equal(files.length, 1);
   const file = path.join(dir, files[0].name);
-  const client = mongoose.connection.getClient();
-  const copy = client.db('copy');
-  const { counts } = await B.restoreBackup(copy, file);
-  assert.ok(counts.orders > 5);
-  const all = (db, c) => db.collection(c).find().sort({ _id: 1 }).toArray();
-  for (const c of ['orders', 'users', 'items', 'counters', 'outlets', 'materials']) assert.deepEqual(await all(copy, c), await all(mongoose.connection.db, c));
-  await assert.rejects(B.restoreBackup(copy, file), /not empty/);
-  const cut = path.join(dir, 'cut.gz');
-  await writeFile(cut, gzipSync(gunzipSync(await readFile(file)).toString().split('\n').slice(0, -2).join('\n')));
-  await assert.rejects(B.restoreBackup(client.db('other'), cut), /not complete/);
-  assert.equal((await client.db('other').listCollections().toArray()).length, 0);
+  await sql('CREATE DATABASE copy');
+  await sql('CREATE DATABASE other');
+  const use = async (name) => {
+    await disconnect();
+    await connect(Object.assign(new URL(db.url), { pathname: `/${name}` }).href);
+  };
+  try {
+    await use('copy');
+    const { counts } = await B.restoreBackup(file);
+    assert.ok(counts.orders > 5);
+    assert.deepEqual(await everything(), saved);
+    await assert.rejects(B.restoreBackup(file), /not empty/);
+    const cut = path.join(dir, 'cut.gz');
+    await writeFile(cut, gzipSync(gunzipSync(await readFile(file)).toString().split('\n').slice(0, -2).join('\n')));
+    await use('other');
+    await assert.rejects(B.restoreBackup(cut), /not complete/);
+    assert.deepEqual(await sql("SELECT tablename FROM pg_tables WHERE schemaname = 'public'"), []);
+  } finally {
+    await disconnect();
+    await connect(db.url);
+  }
 });
 
 test('on a live site a short password only opens the change password screen', async () => {

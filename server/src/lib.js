@@ -2,10 +2,10 @@ import { createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { rateLimit } from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
-import mongoose from 'mongoose';
 import { z } from 'zod';
 import { config } from './config.js';
-import { AuditLog, Counter, EndedSession, Outlet, User } from './models.js';
+import { isDuplicate, sql, transaction } from './db.js';
+import { AuditLog, EndedSession, Outlet, User } from './models.js';
 
 const scryptAsync = promisify(scrypt);
 
@@ -25,7 +25,8 @@ export const dayStart = (s) => new Date(`${s}T00:00:00+05:30`);
 export const dayEnd = (s) => new Date(dayStart(s).getTime() + 86400000);
 
 /* ---- validation ---- */
-export const zId = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id');
+// Stored ids are small letters, and the database compares them exactly.
+export const zId = z.string().regex(/^[a-f\d]{24}$/i, 'Invalid id').toLowerCase();
 export const zOptId = z.preprocess((v) => (v === '' ? null : v), zId.nullish());
 export const zMoney = z.number().int().min(0).max(1e10);
 export const zText = (max = 120) => z.string().trim().max(max);
@@ -116,23 +117,21 @@ export const allow = (...roles) => (req, _res, next) => {
 export const isManager = (user) => ['owner', 'manager'].includes(user.role);
 
 /* ---- database helpers ---- */
+/** Runs fn in one transaction. All of fn runs again if another request changed the same rows first. */
 export async function tx(fn) {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      let out;
-      await mongoose.connection.transaction(async (session) => {
-        out = await fn(session);
-      });
-      return out;
-    } catch (e) {
-      // Two first-ever uses of the same counter can race on insert. The retry finds it.
-      if (e.code === 11000 && /counters/.test(e.message) && attempt < 5) continue;
-      throw e;
-    }
+  try {
+    return await transaction(fn);
+  } catch (e) {
+    // Another request may have added the same record after this one began. A second run sees that record.
+    if (!isDuplicate(e)) throw e;
+    return transaction(fn);
   }
 }
 export async function nextSeq(key, session) {
-  const c = await Counter.findOneAndUpdate({ _id: key }, { $inc: { seq: 1 } }, { upsert: true, returnDocument: 'after', session });
+  const [c] = await sql(
+    'INSERT INTO counters ("_id", "seq") VALUES ($1, 1) ON CONFLICT ("_id") DO UPDATE SET "seq" = counters."seq" + 1 RETURNING "seq"',
+    [key], session,
+  );
   return c.seq;
 }
 export const audit = (req, action, detail = '', session = undefined) =>

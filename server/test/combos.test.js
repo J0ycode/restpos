@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import mongoose from 'mongoose';
+import { init, newId } from '../src/db.js';
+import { startTestDb } from './db.js';
 
 const PASSWORD = 'test-password-123';
-let rs, server, base, M, main, thali;
+let db, server, base, M, main, thali;
 const jars = {};
 const items = {};
 
@@ -27,14 +27,14 @@ const tickets = async (o) => (await ok('kitchen', 'GET', '/kitchen')).filter((t)
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} is not ${b}`);
 
 before(async () => {
-  rs = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
-  process.env.MONGO_URL = rs.getUri('test');
+  db = await startTestDb();
   process.env.JWT_SECRET = 'x'.repeat(40);
-  await mongoose.connect(process.env.MONGO_URL);
   M = await import('../src/models.js');
   await (await import('../src/seed.js')).seed(PASSWORD);
   server = (await import('../src/app.js')).createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
+  // Every module has its own tables, and all of them are loaded now.
+  await init();
   base = `http://127.0.0.1:${server.address().port}/api`;
   main = await M.Outlet.findOne({ code: 'IN' });
   for (const i of await M.Item.find({ outletId: main._id })) items[i.code] = i;
@@ -43,8 +43,7 @@ before(async () => {
 after(async () => {
   server?.closeAllConnections();
   server?.close();
-  await mongoose.disconnect();
-  await rs?.stop();
+  await db?.stop();
 });
 
 test('a combo is checked when it is saved', async () => {
@@ -56,7 +55,7 @@ test('a combo is checked when it is saved', async () => {
   await bad({ combo: [part('TN02')] }, /use one of these sizes/);
   await bad({ combo: [part('BR02', 1, 'Half')] }, /has no sizes/);
   await bad({ taxRate: 0 }, /needs at least that rate/);
-  await bad({ combo: [{ itemId: String(new mongoose.Types.ObjectId()), qty: 1 }] }, /no longer on the menu/);
+  await bad({ combo: [{ itemId: newId(), qty: 1 }] }, /no longer on the menu/);
   thali = await ok('manager', 'POST', '/items', combo());
   await bad({ code: 'TH02', combo: [line(thali._id)] }, /cannot contain another combo/);
   assert.equal((await call('manager', 'PATCH', `/items/${thali._id}`, { combo: [line(thali._id)] })).status, 400);

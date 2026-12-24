@@ -1,29 +1,29 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import mongoose from 'mongoose';
+import { init } from '../src/db.js';
+import { startTestDb } from './db.js';
 
 const PASSWORD = 'test-password-123';
-let rs, server, base;
+let db, server, base;
 // Each address stands for a different network.
 const post = (path, body, ip, headers = {}) => fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip, ...headers }, body: JSON.stringify(body) }).then((r) => r.status);
 
 before(async () => {
-  rs = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
-  Object.assign(process.env, { MONGO_URL: rs.getUri('test'), JWT_SECRET: 'x'.repeat(40), TRUST_PROXY: '1' });
-  await mongoose.connect(process.env.MONGO_URL);
+  db = await startTestDb();
+  Object.assign(process.env, { JWT_SECRET: 'x'.repeat(40), TRUST_PROXY: '1' });
   const { seed } = await import('../src/seed.js');
   await seed(PASSWORD);
   const { createApp } = await import('../src/app.js');
   server = createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
+  // Every module has its own tables, and all of them are loaded now.
+  await init();
   base = `http://127.0.0.1:${server.address().port}/api`;
 });
 after(async () => {
   server?.closeAllConnections();
   server?.close();
-  await mongoose.disconnect();
-  await rs?.stop();
+  await db?.stop();
 });
 
 test('guesses at one account stop, whichever network they come from', async () => {

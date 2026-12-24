@@ -1,10 +1,10 @@
 # Tablekart
 
-Restaurant billing and management for Indian restaurants. MongoDB, Express, React, Node.
+Restaurant billing and management for Indian restaurants. PostgreSQL, Express, React, Node.
 
 ## Run it
 
-Needs Node 22 or later. A local MongoDB is downloaded and started for you.
+Needs Node 22 or later. A local PostgreSQL comes with `npm install` and is started for you. Its data is in `.data/postgres`.
 
 ```
 npm install
@@ -25,7 +25,7 @@ Run `npm test` for the tests.
 You need a server with Docker, and a domain whose DNS points to it. Ports 80 and 443 must be open.
 
 ```
-npm run setup:live -- pos.example.com            # makes live.env with a fresh secret
+npm run setup:live -- pos.example.com            # makes live.env with fresh secrets
 docker compose --env-file live.env up -d --build
 docker compose --env-file live.env exec app node server/src/create-owner.js
 ```
@@ -35,8 +35,25 @@ The last command asks for your restaurant and a login ID, then prints your passw
 - Do not seed the demo restaurant on a live site.
 - On a live site, a password under 10 letters only opens the screen that replaces it.
 - Run one copy of the app. Live updates and rate limits are held in memory.
-- The database has no password, because it can be reached only by the app container. Do not open its port.
-- Without Docker: point `MONGO_URL` at a MongoDB replica set, set `NODE_ENV=production`, `COOKIE_SECURE=true`, `TRUST_PROXY=1` and `PUBLIC_URL`, then `npm run build` and `npm start` behind an HTTPS proxy. `npm run owner` makes the first account.
+- The database password is `POSTGRES_PASSWORD` in `live.env`. The database is locked with it when it first starts, so changing the file later does not change the password. Do not open the database's port.
+
+### Without Docker
+
+Use any PostgreSQL 15 or later, your own or hosted. Set these, then run `npm run build` and `npm start` behind an HTTPS proxy. The tables are made on the first start. `npm run owner` makes the first account.
+
+```
+DATABASE_URL=postgres://user:password@host:5432/tablekart?sslmode=verify-full
+JWT_SECRET=                          # 32 characters or more, random
+NODE_ENV=production
+COOKIE_SECURE=true
+TRUST_PROXY=1
+PUBLIC_URL=https://pos.example.com
+```
+
+- On Supabase or Neon, copy the direct or the session connection string. Do not use the transaction pooler (port 6543 on Supabase, `-pooler` in the host name on Neon).
+- Without `sslmode` in the address the connection is not encrypted. That is fine only when the database is on the same computer or a private network.
+- `sslmode=verify-full` encrypts and checks that it is really your database. Neon needs nothing more. Supabase signs with its own certificate: download it from the database settings and add `&sslrootcert=/path/to/the.crt`. `sslmode=require` does the same check here.
+- Write special characters in the password in URL form, such as `%40` for `@`.
 
 The offline till needs HTTPS (or localhost) and the built app, because browsers only allow service workers there.
 
@@ -54,7 +71,7 @@ Open the site in Chrome or Edge, then choose Install the app from the menu under
 
 The server saves the whole database once a day, after 4 in the morning, to `BACKUP_DIR` (`.data/backups` by default), and keeps the last 14. Settings, Backup lists them. The files hold guest phone numbers and password hashes and are not encrypted, so copy them only to private storage. Do copy them: a backup on the same disk is lost with the disk.
 
-To restore, stop the app first, then:
+A restore saves everything or, if anything is wrong with the file, changes nothing. Stop the app first, then:
 
 ```
 npm run restore -- path/to/tablekart-2026-01-31.ndjson.gz            # into an empty database
@@ -69,6 +86,29 @@ docker compose --env-file live.env stop app
 docker compose --env-file live.env run --rm app node server/src/restore.js /backups/tablekart-2026-01-31.ndjson.gz --replace
 docker compose --env-file live.env start app
 ```
+
+## Upgrade from the MongoDB version
+
+Backups made by the MongoDB version can be restored into this one. That is how the data moves.
+
+1. In the old version, stop taking orders, then choose Settings, Backup, Back up now. Copy the file somewhere safe.
+2. Stop the app and get the new version. Run `npm install`, then `npm run setup` (or `npm run setup:live` with Docker). It adds the new database setting to your file and changes nothing else in it. On a live site without Docker, set `DATABASE_URL` yourself instead.
+3. Restore the file into the new, empty database, before anyone uses it. In development, run `npm run db` in one terminal and `npm run restore -- path/to/the-backup.ndjson.gz` in another.
+4. Start the app and check the last few bills.
+
+With Docker, steps 2 to 4 are:
+
+```
+docker compose --env-file live.env stop app                          # before you get the new version
+npm run setup:live
+docker compose --env-file live.env build app
+docker compose --env-file live.env run --rm app node server/src/restore.js /backups/tablekart-2026-01-31.ndjson.gz
+docker compose --env-file live.env up -d --remove-orphans
+```
+
+Accounts that still sign in with an email get a login ID from the part before the @. The restore prints each one. Passwords stay the same.
+
+The old MongoDB data is not touched. Delete it (`.data/mongo`, or the Docker volume ending in `_mongo`) once you are sure.
 
 ## Network printers
 

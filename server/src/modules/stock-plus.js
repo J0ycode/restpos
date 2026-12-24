@@ -1,12 +1,12 @@
 import { Router } from 'express';
-import mongoose from 'mongoose';
 import { z } from 'zod';
+import { model, Schema, sql } from '../db.js';
 import { allow, audit, dayEnd, dayStart, fail, idParam, isManager, istDate, nextSeq, parse, publish, tx, zDate, zId, zMoney, zText, zPast } from '../lib.js';
-import { Item, Material, Purchase, StockMove, Supplier } from '../models.js';
+import { Item, Material, Purchase, Supplier } from '../models.js';
 import { recipeFor } from '../services/combos.js';
+import { exactSum } from '../services/reports.js';
 import { moveStock, round4 } from '../services/stock.js';
 
-const { Schema, model } = mongoose;
 const Id = Schema.Types.ObjectId;
 const outletId = { type: Id, ref: 'Outlet', required: true };
 const schema = (def, ...indexes) => {
@@ -157,8 +157,12 @@ r.post('/purchase-orders/:id/receive', manager, async (req, res) => {
 
 const STEP = { kg: 0.1, l: 0.1, g: 10, ml: 10, pc: 1 };
 const USE_DAYS = 14;
-const usedQty = { $multiply: ['$qty', -1] };
-const isUse = { $or: [{ kind: { $in: ['sale', 'sale-return'] } }, { kind: 'transfer-out', ref: { $regex: `^${BATCH}` } }] };
+/** What dishes and batches took out of stock, by material, from one moment up to another. */
+const usedBetween = (outletId, ids, from, to, s) => sql(`
+  SELECT "materialId" AS "_id", ${exactSum('-"qty"')} AS "qty" FROM "stockmoves"
+  WHERE "outletId" = $1 AND "materialId" = ANY($2::text[]) AND "createdAt" >= $3::timestamptz AND ($4::timestamptz IS NULL OR "createdAt" < $4::timestamptz)
+    AND ("kind" IN ('sale', 'sale-return') OR ("kind" = 'transfer-out' AND starts_with("ref", $5)))
+  GROUP BY 1`, [outletId, ids, from, to, BATCH], s);
 
 /** Draft one order per supplier for everything at or below its reorder level. */
 r.post('/purchase-orders/from-low', manager, async (req, res) => {
@@ -172,16 +176,12 @@ r.post('/purchase-orders/from-low', manager, async (req, res) => {
     for (const po of await PurchaseOrder.find({ ...at, status: { $in: OPEN } }).session(s).lean()) {
       for (const l of po.lines) coming.set(key(l.materialId), (coming.get(key(l.materialId)) || 0) + Math.max(0, l.qty - l.received));
     }
-    const last = byId(await Purchase.aggregate([
-      { $match: { ...at, 'lines.materialId': { $in: ids } } },
-      { $lookup: { from: 'suppliers', localField: 'supplierId', foreignField: '_id', as: 'sup' } }, { $match: { 'sup.0': { $exists: true } } },
-      { $sort: { date: -1, createdAt: -1 } }, { $unwind: '$lines' },
-      { $group: { _id: '$lines.materialId', supplierId: { $first: '$supplierId' }, qty: { $first: '$lines.qty' }, rate: { $first: '$lines.rate' } } },
-    ]).session(s));
-    const use = byId(await StockMove.aggregate([
-      { $match: { ...at, materialId: { $in: ids }, createdAt: { $gte: new Date(Date.now() - USE_DAYS * 86400000) }, ...isUse } },
-      { $group: { _id: '$materialId', qty: { $sum: usedQty } } },
-    ]).session(s));
+    const last = byId(await sql(`
+      SELECT DISTINCT ON (l->>'materialId') l->>'materialId' AS "_id", p."supplierId", (l->>'qty')::float8 AS "qty", (l->>'rate')::float8 AS "rate"
+      FROM "purchases" p JOIN "suppliers" sup ON sup."_id" = p."supplierId" CROSS JOIN LATERAL jsonb_array_elements(p."lines") WITH ORDINALITY AS x(l, n)
+      WHERE p."outletId" = $1 AND l->>'materialId' = ANY($2::text[])
+      ORDER BY l->>'materialId', p."date" DESC NULLS LAST, p."createdAt" DESC, p."_id" DESC, n`, [req.outletId, ids], s));
+    const use = byId(await usedBetween(req.outletId, ids, new Date(Date.now() - USE_DAYS * 86400000), null, s));
 
     const drafts = new Map();
     for (const m of low) {
@@ -341,18 +341,19 @@ r.post('/stock-counts', manager, async (req, res) => {
 });
 r.get('/stock-variance', manager, async (req, res) => {
   const { from, to } = parse(zRange, req.query);
-  const at = { outletId: req.outletId };
-  const createdAt = { $gte: dayStart(from), $lt: dayEnd(to) };
-  const counts = await StockMove.aggregate([
-    { $match: { ...at, createdAt, kind: 'count' } },
-    { $group: { _id: '$materialId', diff: { $sum: '$qty' }, value: { $sum: { $multiply: ['$qty', '$cost'] } }, counts: { $sum: 1 }, last: { $max: '$createdAt' } } },
-  ]);
+  const [start, end] = [dayStart(from), dayEnd(to)];
+  const counts = await sql(`
+    SELECT "materialId" AS "_id", ${exactSum('"qty"')} AS "diff", ${exactSum('"qty" * "cost"')} AS "value", count(*) AS "counts", max("createdAt") AS "last"
+    FROM "stockmoves" WHERE "outletId" = $1 AND "kind" = 'count' AND "createdAt" >= $2::timestamptz AND "createdAt" < $3::timestamptz GROUP BY 1`, [req.outletId, start, end]);
   if (!counts.length) return res.json({ rows: [], value: 0 });
   const ids = counts.map((c) => c._id);
   const [mats, used, later] = await Promise.all([
     materialsOf(req, ids),
-    StockMove.aggregate([{ $match: { ...at, materialId: { $in: ids }, createdAt, ...isUse } }, { $group: { _id: '$materialId', qty: { $sum: usedQty } } }]),
-    StockMove.aggregate([{ $match: { ...at, $or: counts.map((c) => ({ materialId: c._id, createdAt: { $gt: c.last } })) } }, { $group: { _id: '$materialId', qty: { $sum: '$qty' } } }]),
+    usedBetween(req.outletId, ids, start, end),
+    sql(`
+      SELECT s."materialId" AS "_id", ${exactSum('s."qty"')} AS "qty"
+      FROM "stockmoves" s JOIN unnest($2::text[], $3::timestamptz[]) AS c("id", "last") ON c."id" = s."materialId" AND s."createdAt" > c."last"
+      WHERE s."outletId" = $1 GROUP BY 1`, [req.outletId, ids, counts.map((c) => c.last)]),
   ]);
   const [mat, use, since] = [mats, used, later].map(byId);
   const rows = counts.filter((c) => mat.has(key(c._id))).map((c) => {

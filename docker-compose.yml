@@ -1,27 +1,31 @@
 # The whole app on one server: database, app and HTTPS. See "Go live" in the README.
 services:
-  mongo:
-    image: mongo:8
-    # Transactions need a replica set. One member is enough. No port is opened to the outside.
-    command: ["--replSet", "tablekart", "--bind_ip_all"]
-    volumes: ["mongo:/data/db"]
+  postgres:
+    image: postgres:17-alpine
+    # No port is opened to the outside. The password is set when the volume is first made.
+    environment:
+      POSTGRES_USER: tablekart
+      POSTGRES_DB: tablekart
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run npm run setup:live to add it to live.env}
+    volumes: ["postgres:/var/lib/postgresql/data"]
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "try { rs.status() } catch { rs.initiate({ _id: 'tablekart', members: [{ _id: 0, host: 'mongo:27017' }] }) } if (!db.hello().isWritablePrimary) quit(1)"]
+      # Over TCP, because the first start runs a private server without it while it sets up.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "tablekart", "-d", "tablekart"]
       interval: 5s
-      timeout: 10s
+      timeout: 5s
       retries: 20
   app:
     build: .
     env_file: live.env
     environment:
-      MONGO_URL: mongodb://mongo:27017/tablekart?replicaSet=tablekart
+      DATABASE_URL: postgres://tablekart:${POSTGRES_PASSWORD}@postgres:5432/tablekart
       COOKIE_SECURE: "true"
       TRUST_PROXY: "1"
       PUBLIC_URL: https://${DOMAIN:?Set DOMAIN in live.env and start with --env-file live.env}
       BACKUP_DIR: /backups
     volumes: ["backups:/backups"]
-    depends_on: { mongo: { condition: service_healthy } }
+    depends_on: { postgres: { condition: service_healthy } }
     restart: unless-stopped
   caddy:
     image: caddy:2-alpine
@@ -31,6 +35,6 @@ services:
     depends_on: { app: { condition: service_healthy } }
     restart: unless-stopped
 volumes:
-  mongo:
+  postgres:
   backups:
   caddy:

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { after, before, test } from 'node:test';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import mongoose from 'mongoose';
+import { init } from '../src/db.js';
+import { startTestDb } from './db.js';
 
 const PASSWORD = 'test-password-123';
 const SECRET = 's'.repeat(32);
 const DAY = 86400000;
-let rs, server, hook, base, M, G, lib, main, second, items, tables;
+let db, server, hook, base, M, G, lib, main, second, items, tables;
 const jars = {};
 const received = [];
 let hookStatus = 200;
@@ -31,11 +31,9 @@ const paid = (c, total, paidAt, more = {}) => M.Order.create({
 });
 
 before(async () => {
-  rs = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
-  process.env.MONGO_URL = rs.getUri('test');
+  db = await startTestDb();
   process.env.JWT_SECRET = 'x'.repeat(40);
   for (const k of ['CAMPAIGN_WEBHOOK_URL', 'CAMPAIGN_WEBHOOK_SECRET', 'PUBLIC_URL']) delete process.env[k];
-  await mongoose.connect(process.env.MONGO_URL);
   M = await import('../src/models.js');
   lib = await import('../src/lib.js');
   G = await import('../src/modules/guests.js');
@@ -44,6 +42,8 @@ before(async () => {
   const { createApp } = await import('../src/app.js');
   server = createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
+  // Every module has its own tables, and all of them are loaded now.
+  await init();
   base = `http://127.0.0.1:${server.address().port}/api`;
   main = await M.Outlet.findOne({ code: 'IN' });
   second = await M.Outlet.findOne({ code: 'JN' });
@@ -67,8 +67,7 @@ after(async () => {
   server?.close();
   hook?.closeAllConnections();
   hook?.close();
-  await mongoose.disconnect();
-  await rs?.stop();
+  await db?.stop();
 });
 
 test('roles and outlet walls', async () => {

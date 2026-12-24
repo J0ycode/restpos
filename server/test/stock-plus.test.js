@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, test } from 'node:test';
-import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import mongoose from 'mongoose';
+import { init } from '../src/db.js';
+import { startTestDb } from './db.js';
 
 const PASSWORD = 'test-password-123';
-let rs, server, base, M, P, lib, main, second, dairy, veg;
+let db, server, base, M, P, lib, main, second, dairy, veg;
 const jars = {};
 const today = () => lib.istDate();
 const inDays = (n) => lib.istDate(new Date(Date.now() + n * 86400000));
@@ -28,10 +28,8 @@ const dish = async (m, qty, more = {}) => M.Item.create({ outletId: main._id, na
 const sell = (item, qty) => ok('cashier', 'POST', '/orders', { type: 'pickup', clientId: randomUUID(), lines: [{ itemId: String(item._id), qty }] });
 
 before(async () => {
-  rs = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
-  process.env.MONGO_URL = rs.getUri('test');
+  db = await startTestDb();
   process.env.JWT_SECRET = 'x'.repeat(40);
-  await mongoose.connect(process.env.MONGO_URL);
   M = await import('../src/models.js');
   lib = await import('../src/lib.js');
   const { createApp } = await import('../src/app.js');
@@ -40,6 +38,8 @@ before(async () => {
   await seed(PASSWORD);
   server = createApp().listen(0);
   await new Promise((r) => server.once('listening', r));
+  // Every module has its own tables, and all of them are loaded now.
+  await init();
   base = `http://127.0.0.1:${server.address().port}/api`;
   main = await M.Outlet.findOne({ code: 'IN' });
   second = await M.Outlet.findOne({ code: 'JN' });
@@ -53,8 +53,7 @@ before(async () => {
 after(async () => {
   server?.closeAllConnections();
   server?.close();
-  await mongoose.disconnect();
-  await rs?.stop();
+  await db?.stop();
 });
 
 test('order what is low: last supplier and price, no repeats', async () => {

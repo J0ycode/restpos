@@ -2,14 +2,13 @@ import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import express, { Router } from 'express';
-import mongoose from 'mongoose';
 import { z } from 'zod';
 import { TAX_RATES } from '../../../shared/billing.js';
+import { model, models, Schema } from '../db.js';
 import { allow, audit, dayStart, fail, idParam, isManager, istDate, parse, publish, tx, zDate, zId, zName, zOptId, zText } from '../lib.js';
 import { comboProblem } from '../services/combos.js';
 import { Attendance, Category, Counter, Item, Outlet, Payslip, Table, User } from '../models.js';
 
-const { Schema, model } = mongoose;
 const Id = Schema.Types.ObjectId;
 const outletId = { type: Id, ref: 'Outlet', required: true, index: true };
 
@@ -525,6 +524,7 @@ const PRIVATE = /password|passwd|secret|token|hash|credential|signature|^(otp|pi
 /** Drops anything that looks like a credential, at any depth, whichever module stored it. */
 export function withoutSecrets(v) {
   if (Array.isArray(v)) return v.map(withoutSecrets);
+  if (Buffer.isBuffer(v)) return v.toString('base64');
   if (v && typeof v === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(v))) {
     return Object.fromEntries(Object.entries(v).filter(([k]) => !PRIVATE.test(k)).map(([k, x]) => [k, withoutSecrets(x)]));
   }
@@ -548,7 +548,7 @@ async function* backup(outlet) {
   yield ',\n"records":{';
   let first = true;
   // Every outlet-scoped model is included, so records added by other modules are never forgotten.
-  for (const Model of Object.values(mongoose.models).filter((m) => m.schema.path('outletId') && !m.baseModelName).sort((a, b) => a.modelName.localeCompare(b.modelName))) {
+  for (const Model of Object.values(models).filter((m) => m.schema.path('outletId')).sort((a, b) => a.modelName.localeCompare(b.modelName))) {
     yield `${first ? '' : ','}\n${JSON.stringify(Model.modelName)}:`;
     first = false;
     yield* list(Model.find({ outletId: id }).lean().cursor({ batchSize: 500 }));
