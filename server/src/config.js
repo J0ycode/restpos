@@ -19,5 +19,7 @@ export const config = {
   trustProxy: Number(process.env.TRUST_PROXY || 0),
   // Shows everyone who opens the sign-in page the names and login IDs of all staff. Meant for demos.
   loginList: process.env.LOGIN_LIST === 'true',
+  // Lets short passwords stay in use on a live site. Meant for demos: anyone could guess them.
+  shortPasswords: process.env.ALLOW_SHORT_PASSWORDS === 'true',
 };
 if (config.jwtSecret.length < 32) throw new Error('JWT_SECRET must be at least 32 characters.');

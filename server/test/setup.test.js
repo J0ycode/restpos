@@ -287,6 +287,7 @@ test('backup: owner only, this outlet only, no credentials, audited', async () =
 });
 test('the sign-in page lists staff only when the site turns it on', async () => {
   const { config } = await import('../src/config.js');
+  config.loginList = false;
   assert.deepEqual(await ok('nobody', 'GET', '/public/logins'), []);
   config.loginList = true;
   try {
@@ -296,5 +297,18 @@ test('the sign-in page lists staff only when the site turns it on', async () => 
     assert.ok(!list.some((p) => p.loginId === gone.loginId));
   } finally {
     config.loginList = false;
+  }
+});
+test('a live site makes short passwords change unless it allows them', async () => {
+  const { config } = await import('../src/config.js');
+  await M.User.create({ name: 'Short Password', loginId: 'short', role: 'cashier', outletIds: [main._id], passwordHash: await lib.hashPassword('1234') });
+  const mustChange = async () => (await ok('nobody', 'POST', '/login', { loginId: 'short', password: '1234' })).mustChange;
+  Object.assign(config, { production: true, shortPasswords: false });
+  try {
+    assert.equal(await mustChange(), true);
+    config.shortPasswords = true;
+    assert.equal(await mustChange(), false);
+  } finally {
+    Object.assign(config, { production: false, shortPasswords: false });
   }
 });

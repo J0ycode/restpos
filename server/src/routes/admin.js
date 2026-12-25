@@ -33,7 +33,7 @@ r.post('/login', loginLimit, accountLimit, async (req, res) => {
   // Always do the hash work, so timing does not reveal which login IDs exist.
   const ok = await checkPassword(b.password, user?.passwordHash || dummyHash);
   if (!user || !ok) fail(401, 'Wrong login ID or password');
-  const weak = config.production && b.password.length < 10;
+  const weak = config.production && !config.shortPasswords && b.password.length < 10;
   startSession(res, user, weak);
   res.json(await profile(user, weak));
 });
