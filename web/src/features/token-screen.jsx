@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { patch, post, useData } from '../api.js';
 import { qrImage } from '../print.jsx';
-import { Form, Loading, Page, useAct } from '../ui.jsx';
+import { Form, Loading, Page, useAct, useApp } from '../ui.jsx';
 
 export const nav = { path: '/guest-pages', label: 'Guest pages', roles: ['manager'] };
 export const guest = { path: '/screen/:token', Page: Screen };
@@ -39,11 +39,13 @@ function PageLink({ title, text, path, children }) {
   return <section className="card"><h2>{title}</h2><p>{text}</p>{qr && <img className="pay-qr" src={qr} alt={`QR code for: ${title}`} />}<label className="field"><span>Link</span><input readOnly value={url} onFocus={(e) => e.target.select()} /></label><div className="row"><a className="button" href={path} target="_blank" rel="noreferrer">Open</a><button type="button" onClick={() => act(() => navigator.clipboard.writeText(url), 'Link copied')}>Copy link</button>{children}</div></section>;
 }
 export default function GuestPages() {
+  const { outlet } = useApp();
   const state = useData('/guests/settings');
   const [act, busy] = useAct();
   const run = (fn, done) => act(async () => { await fn(); await state.reload(); }, done);
   return (
     <Page title="Guest pages"><Loading state={state}>{(s) => <div className="two">
+      <PageLink title="Online ordering" text={outlet.webOrdering ? 'Share this link so guests can order pickup or delivery from their phone.' : 'Online ordering is turned off for this outlet. Turn it on in Settings.'} path={`/store/${s.slug}`} />
       <PageLink title="Order screen" text="Open this link on a TV near the counter. It shows pickup order numbers, never names or phone numbers." path={`/screen/${s.screenToken}`}>
         <button type="button" className="danger" disabled={busy} onClick={() => window.confirm('Replace the link? Screens using the old link will stop working.') && run(() => post('/guests/screen-token'), 'Link replaced')}>Replace link</button>
       </PageLink>
