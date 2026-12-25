@@ -34,6 +34,7 @@ The last command asks for your restaurant and a login ID, then prints your passw
 
 - Do not seed the demo restaurant on a live site.
 - On a live site, a password under 10 letters only opens the screen that replaces it.
+- `LOGIN_LIST=true` turns the login ID box into a list of all staff. Anyone who opens the sign-in page then sees their names and login IDs, so use it only for a demo.
 - Run one copy of the app. Live updates and rate limits are held in memory.
 - The database password is `POSTGRES_PASSWORD` in `live.env`. The database is locked with it when it first starts, so changing the file later does not change the password. Do not open the database's port.
 

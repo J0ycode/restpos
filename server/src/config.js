@@ -17,5 +17,7 @@ export const config = {
   cookieSecure: process.env.COOKIE_SECURE === 'true',
   production: process.env.NODE_ENV === 'production',
   trustProxy: Number(process.env.TRUST_PROXY || 0),
+  // Shows everyone who opens the sign-in page the names and login IDs of all staff. Meant for demos.
+  loginList: process.env.LOGIN_LIST === 'true',
 };
 if (config.jwtSecret.length < 32) throw new Error('JWT_SECRET must be at least 32 characters.');

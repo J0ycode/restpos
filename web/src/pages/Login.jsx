@@ -1,6 +1,6 @@
 import { CircleAlert, Eye, EyeOff, LoaderCircle } from 'lucide-react';
 import { useState } from 'react';
-import { post } from '../api.js';
+import { post, useData } from '../api.js';
 
 // The same table-and-chairs drawing used on the floor screen. [x, y, seats per side, state]
 const PLAN = [[60, 70, 2, ''], [250, 70, 3, 'open'], [500, 70, 2, ''], [60, 270, 4, ''], [360, 270, 2, 'open'], [550, 270, 1, ''], [60, 470, 1, 'open'], [200, 470, 2, ''], [390, 470, 4, ''], [60, 670, 3, ''], [310, 670, 3, 'open'], [560, 670, 1, '']];
@@ -54,6 +54,7 @@ export default function Login({ onDone }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [shown, setShown] = useState(false);
+  const { data: people, error: noList } = useData('/public/logins');
   const submit = async (e) => {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
@@ -73,7 +74,9 @@ export default function Login({ onDone }) {
         <div className="mark"><img src="/icon.svg" alt="" />Tablekart</div>
         <h1>Sign in to your restaurant</h1>
         <form className="form" onSubmit={submit}>
-          <label className="field"><span>Login ID</span><input name="loginId" required autoFocus autoComplete="username" autoCapitalize="none" spellCheck={false} /></label>
+          {people?.length
+            ? <label className="field"><span>User</span><select name="loginId" required autoFocus defaultValue="" autoComplete="username"><option value="" disabled>Choose a user</option>{people.map((p) => <option key={p.loginId} value={p.loginId}>{p.name} ({p.role})</option>)}</select></label>
+            : <label className="field" key={people || noList ? 'ready' : 'waiting'}><span>Login ID</span><input name="loginId" required autoFocus disabled={!people && !noList} autoComplete="username" autoCapitalize="none" spellCheck={false} /></label>}
           <div className="field"><label htmlFor="password"><strong>Password</strong></label><span className="reveal"><input id="password" name="password" type={shown ? 'text' : 'password'} required autoComplete="current-password" /><button type="button" className="ghost icon" aria-label={shown ? 'Hide password' : 'Show password'} onClick={() => setShown(!shown)}>{shown ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}</button></span></div>
           {error && <p className="notice" role="alert"><CircleAlert aria-hidden="true" />{error}</p>}
           <button className="primary" disabled={busy}>{busy && <LoaderCircle className="spin" aria-hidden="true" />}Sign in</button>

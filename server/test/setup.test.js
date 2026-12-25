@@ -285,3 +285,16 @@ test('backup: owner only, this outlet only, no credentials, audited', async () =
   assert.deepEqual(S.withoutSecrets({ a: [{ apiKey: 1, key_secret: 2, ok: 3 }], pincode: 4, accessToken: 5 }), { a: [{ ok: 3 }], pincode: 4 });
   assert.ok(await M.AuditLog.exists({ outletId: main._id, action: 'Backup downloaded' }));
 });
+test('the sign-in page lists staff only when the site turns it on', async () => {
+  const { config } = await import('../src/config.js');
+  assert.deepEqual(await ok('nobody', 'GET', '/public/logins'), []);
+  config.loginList = true;
+  try {
+    const gone = await M.User.create({ name: 'Left Already', loginId: 'left', role: 'cashier', outletIds: [main._id], passwordHash: 'x', active: false });
+    const list = await ok('nobody', 'GET', '/public/logins');
+    assert.deepEqual(list.find((p) => p.loginId === 'owner'), { name: 'Asha Rao', loginId: 'owner', role: 'owner' });
+    assert.ok(!list.some((p) => p.loginId === gone.loginId));
+  } finally {
+    config.loginList = false;
+  }
+});

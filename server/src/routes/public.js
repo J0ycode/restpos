@@ -2,8 +2,9 @@ import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { AGGREGATORS, computeTotals } from '../../../shared/billing.js';
+import { config } from '../config.js';
 import { allow, badKeyLimit, fail, parse, publish, requireOutlet, requireUser, validSignature, zId, zName, zText } from '../lib.js';
-import { AddonGroup, Category, Feedback, Item, ItemPhoto, Order, Outlet, Table } from '../models.js';
+import { AddonGroup, Category, Feedback, Item, ItemPhoto, Order, Outlet, Table, User } from '../models.js';
 import { allowOffers } from '../modules/guests.js';
 import { closedCategories } from '../modules/setup.js';
 import { canPayOnline, checkLink, payOnline, PayLink } from '../services/razorpay.js';
@@ -28,6 +29,10 @@ r.get('/public/photo/:id', rateLimit({ windowMs: 60000, limit: 6000, standardHea
 });
 // Many guests share one address, so this only stops automated reading.
 r.use('/public', rateLimit({ windowMs: 60000, limit: 600, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many requests. Please wait a minute.' } }));
+/** Who can sign in, for the list on the sign-in page. Empty unless the site turns it on. */
+r.get('/public/logins', async (_req, res) => {
+  res.json(config.loginList ? await User.find({ active: true }, '-_id name loginId role').sort({ name: 1 }).lean() : []);
+});
 /** The order behind a guest's link. mine is the link when it may show only that guest's own items. */
 async function byLink(t, filter = {}) {
   const link = parse(zToken, t);
