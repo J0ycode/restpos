@@ -100,6 +100,7 @@ function Shop({ d, base, atTable, t, picker, reload }) {
       <label className="find"><Search aria-hidden="true" /><input type="search" aria-label={t.search} placeholder={t.search} value={q} onChange={(e) => setQ(e.target.value)} /></label>
       {atTable ? <CallButtons base={base} t={t} /> : <div className="seg">{['pickup', 'delivery'].map((k) => <button type="button" key={k} aria-pressed={type === k} onClick={() => setType(k)}>{t[k]}</button>)}</div>}
     </div>
+    {!atTable && d.plans && <Link className="button to-plans" to={`/plans/${o.slug}`}>{t.seePlans}<ArrowRight aria-hidden="true" /></Link>}
     {d.categories.length > 1 && <CategoryArc categories={d.categories} items={d.items} value={cat} onPick={setCat} t={t} />}
     {best.length > 2 && <section aria-label={t.popular}><h2>{t.popular}</h2><div className="chips">{best.map((i) => <button type="button" key={i._id} aria-haspopup="dialog" onClick={() => setChoosing(i)}><DishPhoto item={i} category={catName(i)} />{i.name}<span>{rupees(marked(priceOf(i), markup))}</span></button>)}</div></section>}
     <div className="filters">

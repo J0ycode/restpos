@@ -11,6 +11,7 @@ import { canPayOnline, checkLink, payOnline, PayLink } from '../services/razorpa
 import { ordersReady } from '../services/whatsapp.js';
 import { contents, missingPart } from '../services/combos.js';
 import { bestSellers, guestOrder, outletBySlug } from '../services/orders.js';
+import { Plan } from '../services/subscriptions.js';
 import { zChoice, zCustomer } from './orders.js';
 
 const r = Router();
@@ -82,7 +83,11 @@ r.get('/public/table/:token', async (req, res) => {
   const table = await tableByToken(req.params.token);
   res.json({ ...(await menuFor(await Outlet.findById(table.outletId))), table: table.name });
 });
-r.get('/public/store/:slug', async (req, res) => res.json(await menuFor(await storeOutlet(req.params.slug))));
+r.get('/public/store/:slug', async (req, res) => {
+  const outlet = await storeOutlet(req.params.slug);
+  const [menu, plans] = await Promise.all([menuFor(outlet), Plan.countDocuments({ outletId: outlet._id, active: true })]);
+  res.json({ ...menu, plans: plans > 0 });
+});
 
 const callStaff = (outletId, tableName, body) => {
   const { kind } = parse(z.object({ kind: z.enum(['staff', 'bill']) }), body);

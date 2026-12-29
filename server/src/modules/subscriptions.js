@@ -9,7 +9,7 @@ import { logIn, outletBySlug } from '../services/orders.js';
 import { addDays, endDate, MEALS } from '../services/meal-dates.js';
 import { knownPushHost } from '../services/push.js';
 import {
-  answerExtra, askExtra, cancelExtra, cancelExtras, cancelMade, checkStart, copyPlan, createDueMeals, dayView, extraView, MealNotice, MealSlot,
+  answerExtra, askExtra, cancelExtra, cancelExtras, cancelMade, checkStart, copyPlan, createDueMeals, dayView, dishItems, extraView, firstStart, MealNotice, MealSlot,
   namedDishes, oncePerKey, pause, Plan, PlanMenu, planView, PushDevice, saveDevice, sell, settingsOf, skip, Subscription, SubscriptionSetting, unskip,
 } from '../services/subscriptions.js';
 
@@ -275,9 +275,9 @@ publicRouter.get('/public/store/:slug/plans', async (req, res) => {
   const outlet = await storeOutlet(req.params.slug);
   const [settings, plans] = await Promise.all([settingsOf(outlet._id), Plan.find({ outletId: outlet._id, active: true }).sort({ price: 1 }).lean()]);
   const menus = await PlanMenu.find({ planId: { $in: plans.map((p) => p._id) }, weekday: { $exists: true } }).sort({ weekday: 1, meal: -1 }).lean();
-  const items = await Item.find({ outletId: outlet._id, _id: { $in: menus.flatMap((m) => m.dishes.map((d) => d.itemId)) } }, 'name variants').lean();
+  const items = await dishItems(outlet._id, menus.flatMap((m) => m.dishes.map((d) => d.itemId)));
   res.json({
-    outlet: { name: outlet.name, phone: outlet.phone, slug: outlet.slug, taxInclusive: outlet.taxInclusive }, cutoff: settings.cutoff,
+    outlet: { name: outlet.name, phone: outlet.phone, slug: outlet.slug, taxInclusive: outlet.taxInclusive }, cutoff: settings.cutoff, startFrom: firstStart(settings),
     plans: plans.map(({ _id, name, period, price, taxRate, weekdays, meals, mealCount }) => ({
       _id, name, period, price, taxRate, weekdays, meals, mealCount,
       menu: menus.filter((m) => String(m.planId) === String(_id)).map(({ weekday, meal, dishes }) => ({ weekday, meal, dishes: namedDishes(dishes, items) })),

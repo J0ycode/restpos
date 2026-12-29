@@ -22,6 +22,11 @@ const ok = async (...a) => {
 const item = (code) => String(items.find((i) => i.code === code)._id);
 /** A date some days from now. From two days ahead the cutoff has never passed. */
 const later = (days = 2) => new Date(Date.parse(lib.istDate()) + days * 86400000).toISOString().slice(0, 10);
+/** What a dish on a menu shows besides its size and quantity. */
+const lookOf = async (code) => {
+  const { name, diet, categoryId } = items.find((i) => i.code === code);
+  return { name, diet, photo: null, category: (await M.Category.findById(categoryId)).name };
+};
 const startsOn = (sub, startDate) => S.Subscription.updateOne({ _id: sub._id }, { startDate });
 
 const planBody = (more) => ({
@@ -571,7 +576,12 @@ test('a skipped meal is not made and the end date moves', async () => {
   assert.equal(view.endDate, later(5));
   const day = view.days.find((d) => d.date === date);
   assert.deepEqual([day.state, day.open], ['skipped', true]);
-  assert.equal(day.dishes[0].qty, 2);
+  const photo = new M.Item()._id;
+  await M.Item.updateOne({ code: 'RC01', outletId: main._id }, { photo });
+  assert.deepEqual((await read()).days.find((d) => d.date === date).dishes, [{ ...await lookOf('RC01'), photo: String(photo), variant: '', qty: 2 }]);
+  await M.Item.updateOne({ code: 'RC01', outletId: main._id }, { photo: null });
+  assert.deepEqual([view.today, view.outlet.taxInclusive], [lib.istDate(), main.taxInclusive]);
+  assert.equal(view.items.find((i) => i._id === item('RC01')).category, (await lookOf('RC01')).category);
   assert.ok(view.days.some((d) => d.date === later(5) && d.state === 'due'));
   await S.createDueMeals(when(date));
   assert.equal(await M.Order.countDocuments({ 'noCharge.reason': plan.name }), 0);
@@ -778,7 +788,13 @@ test('the plan page lists plans on sale with their weekly menu', async () => {
   await setMenu(plan, '2030-07-01');
   const page = await ok('guest', 'GET', store());
   const shown = page.plans.find((p) => p._id === plan._id);
-  assert.deepEqual(shown.menu, [{ weekday: 1, meal: 'lunch', dishes: [{ name: items.find((i) => i.code === 'RC01').name, variant: '', qty: 2 }] }]);
+  assert.deepEqual(shown.menu, [{ weekday: 1, meal: 'lunch', dishes: [{ ...await lookOf('RC01'), variant: '', qty: 2 }] }]);
+  // The first date a plan can start. The server decides it, so a wrong clock on the phone does no harm.
+  const { cutoff } = await S.settingsOf(main._id);
+  assert.equal(page.startFrom, S.firstStart({ cutoff }));
+  assert.equal(S.firstStart({ cutoff: '20:00' }, when('2030-06-01', '19:59')), '2030-06-02');
+  assert.equal(S.firstStart({ cutoff: '20:00' }, when('2030-06-01', '20:00')), '2030-06-03');
+  assert.equal((await ok('guest', 'GET', `/public/store/${main.slug}`)).plans, true);
   assert.ok(!page.plans.some((p) => p._id === off._id));
   assert.equal((await ask(off)).status, 404);
   await M.Outlet.updateOne({ _id: main._id }, { webOrdering: false });

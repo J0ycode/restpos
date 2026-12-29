@@ -1,7 +1,7 @@
 import { channelKey, priceLine } from '../../../shared/billing.js';
 import { isDuplicate, model, Schema } from '../db.js';
 import { fail, HttpError, istDate, publish, token, tx } from '../lib.js';
-import { Item, Order, Outlet } from '../models.js';
+import { Category, Item, Order, Outlet } from '../models.js';
 import { addDays, at as timeOn, endDate, isDue, isOpen, MEALS, upcoming, weekdayOf, windowOf } from './meal-dates.js';
 import { buildLines, cancelOrder, closeFree, fireKot, logIn, newOrder, orderChanged, recalc, settle } from './orders.js';
 import { pushReady, sendPush } from './push.js';
@@ -90,6 +90,12 @@ export function checkStart(settings, startDate, now = new Date()) {
   checkAhead(startDate, now);
   if (!isOpen(settings, startDate, now)) fail(409, 'It is too late to start on that date. Choose a later one.');
 }
+
+/** The first date a new plan may start on. */
+export const firstStart = (settings, now = new Date()) => {
+  const tomorrow = addDays(istDate(now), 1);
+  return isOpen(settings, tomorrow, now) ? tomorrow : addDays(tomorrow, 1);
+};
 
 /** The subscription already saved for this request key. The key sent again with other details is refused. */
 export async function sameRequest(outletId, key, planId, phone) {
@@ -694,24 +700,36 @@ export async function answerExtra(outlet, id, accepted, user, now = new Date()) 
 /** What a customer may see of an extra. */
 export const extraView = ({ _id, date, meal, name, variant, qty, unitPrice, status }) => ({ _id, date, meal, name, variant, qty, unitPrice, status });
 
+/** Items with what a page needs to draw them: diet, photo and the name of their category. */
+export async function dishItems(outletId, ids) {
+  const [items, categories] = await Promise.all([
+    Item.find({ outletId, _id: { $in: ids } }, 'name variants diet photo categoryId').lean(), Category.find({ outletId }, 'name').lean(),
+  ]);
+  return items.map((i) => ({ ...i, category: categoryOf(i, categories) }));
+}
+const categoryOf = (item, categories) => categories.find((c) => String(c._id) === String(item.categoryId))?.name;
+const faceOf = (item) => ({ diet: item?.diet, photo: item?.photo ?? null, category: item?.category });
+
 /** A menu's dishes with their names. A menu with a deleted dish or size counts as no menu. */
 export function namedDishes(dishes, items, portions = 1) {
   const list = (dishes || []).map((d) => {
     const item = items.find((i) => String(i._id) === String(d.itemId));
     const fits = item && (item.variants?.length ? item.variants.some((v) => v.name === d.variant) : !d.variant);
-    return fits ? { name: item.name, variant: d.variant || '', qty: d.qty * portions } : null;
+    return fits ? { name: item.name, variant: d.variant || '', qty: d.qty * portions, ...faceOf(item) } : null;
   });
   return list.includes(null) ? [] : list;
 }
 
 /** Online items without add-ons, at the prices an extra would be charged. */
 async function extraItems(outlet, type) {
-  const items = await Item.find({ outletId: outlet._id, online: true, addonGroupIds: { $size: 0 } }, 'name description diet price variants photo available')
-    .sort({ name: 1 }).lean();
+  const [items, categories] = await Promise.all([
+    Item.find({ outletId: outlet._id, online: true, addonGroupIds: { $size: 0 } }, 'name categoryId description diet price variants photo available').sort({ name: 1 }).lean(),
+    Category.find({ outletId: outlet._id }, 'name').lean(),
+  ]);
   const markup = outlet.markup?.[channelKey(type, 'web')] || 0;
   const price = (item, variant) => priceLine(item, { variant, qty: 1 }, [], markup).unitPrice;
   return items.map(({ _id, name, description, diet, photo, available, ...item }) => ({
-    _id, name, description, diet, photo, available,
+    _id, name, description, diet, photo, available, category: categoryOf(item, categories),
     price: item.variants?.length ? null : price(item),
     variants: (item.variants || []).map((v) => ({ name: v.name, price: price(item, v.name) })),
   }));
@@ -739,21 +757,21 @@ export async function planView(sub, now = new Date()) {
     }
   }
   const menus = await Promise.all(shown.map((d) => (d.slot?.status === 'made' ? null : menuFor(sub.planId, d.date, d.meal))));
-  const [items, orders, extra] = await Promise.all([
-    Item.find({ outletId: sub.outletId, _id: { $in: menus.flatMap((m) => m || []).map((d) => d.itemId) } }, 'name variants').lean(),
+  const [orders, extra] = await Promise.all([
     Order.find({ outletId: sub.outletId, _id: { $in: shown.filter((d) => d.slot?.status === 'made').map((d) => d.slot.orderId) } }, 'lines').lean(),
     extraItems(outlet, sub.type),
   ]);
+  const items = await dishItems(sub.outletId, [...menus.flatMap((m) => m || []), ...orders.flatMap((o) => o.lines)].map((d) => d.itemId));
   const days = shown.map(({ date, meal, slot }, i) => {
     const state = slot?.status ?? 'due';
     const dishes = state === 'made'
-      ? (orders.find((o) => String(o._id) === String(slot.orderId))?.lines || []).filter((l) => l.status !== 'void').map(({ name, variant, qty }) => ({ name, variant: variant || '', qty }))
+      ? (orders.find((o) => String(o._id) === String(slot.orderId))?.lines || []).filter((l) => l.status !== 'void').map(({ itemId, name, variant, qty }) => ({ name, variant: variant || '', qty, ...faceOf(items.find((i) => String(i._id) === String(itemId))) }))
       : namedDishes(menus[i], items, sub.portions);
     return { date, meal, dishes, state, open: sub.status === 'active' && state !== 'made' && !slot?.orderId && isOpen(settings, date, now) };
   });
   const { planName, period, portions, type, weekdays, meals, mealCount, price, startDate } = sub;
   return {
-    outlet: { name: outlet.name, phone: outlet.phone }, name: sub.name,
+    outlet: { name: outlet.name, phone: outlet.phone, taxInclusive: outlet.taxInclusive, slug: outlet.webOrdering ? outlet.slug : null }, name: sub.name, today,
     plan: { name: planName, period, portions, type, weekdays, meals, mealCount, price, startDate },
     status: sub.status, mealsLeft: mealCount - slots.filter((s) => s.status === 'made').length,
     endDate: running ? endDate(sub, slots, today, now, settings) : null,

@@ -4,7 +4,7 @@ import { post, useData } from '../../api.js';
 import { GuestHead } from './look.jsx';
 import { GuestLoading, useText } from './text.jsx';
 
-function useRefresh(reload, ms) {
+export function useRefresh(reload, ms) {
   useEffect(() => { const timer = setInterval(reload, ms); return () => clearInterval(timer); }, [reload, ms]);
 }
 

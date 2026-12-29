@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { CakeSlice, CookingPot, CupSoda, Fish, Heart, Plus, Salad, Sandwich, Soup, UtensilsCrossed, Wheat } from 'lucide-react';
+import { CakeSlice, ChevronLeft, ChevronRight, CookingPot, CupSoda, Fish, Heart, Plus, Salad, Sandwich, Soup, UtensilsCrossed, Wheat } from 'lucide-react';
 import { marked } from '../../../../shared/billing.js';
 import { Diet, rupees } from '../../ui.jsx';
 import burger from './photos/burger.webp';
@@ -22,6 +22,46 @@ export function DishPhoto({ item, category, className = '' }) {
   const Icon = find(ICONS, category) || UtensilsCrossed;
   return <span className={`photo ${className}`}>{item.photo ? <img src={photoUrl(item.photo)} alt="" loading="lazy" /> : <Icon aria-hidden="true" />}</span>;
 }
+
+/** One dish on a dark plate. Without a dish the plate is empty. It is decoration, so the food is always named in text beside it. */
+export const Plate = ({ dish, className = '' }) => <span className={`dark-plate ${dish?.photo ? 'served' : ''} ${className}`} aria-hidden="true">{dish && <DishPhoto item={dish} category={dish.category} />}</span>;
+
+/** The dish that stands for a meal: one with a photo when there is one. */
+export const faceOf = (dishes) => dishes.find((d) => d.photo) || dishes[0];
+
+/** A price in the display type, which has no rupee sign of its own. */
+export const Price = ({ paise }) => <span className="money"><span className="rs">₹</span>{rupees(paise).replace('₹', '')}</span>;
+
+/** Text and action, one large plate, and a rail to choose from. items are { key, name, note, dish, off }. */
+export function Stage({ items, at, onPick, dishes, off, label, t, children }) {
+  const rail = useRef();
+  useEffect(() => {
+    const list = rail.current;
+    const one = list?.children[at];
+    // Only the rail scrolls, never the page.
+    list?.scrollTo({ left: one.offsetLeft - (list.clientWidth - one.offsetWidth) / 2, top: one.offsetTop - (list.clientHeight - one.offsetHeight) / 2 });
+  }, [at]);
+  const face = faceOf(dishes);
+  const side = dishes.find((d) => d !== face);
+  const turn = (by) => onPick(items[(at + by + items.length) % items.length].key);
+  return (
+    <section className="stage" aria-label={label}>
+      <div className="say">{children}</div>
+      <div className={off ? 'platter off' : 'platter'}><div key={`${items[at]?.key} ${face?.name}`}><Plate dish={face} />{side && <Plate dish={side} className="side" />}</div></div>
+      {items.length > 1 && <>
+        <div className="turn">
+          <button type="button" aria-label={t.before} onClick={() => turn(-1)}><ChevronLeft aria-hidden="true" /></button>
+          <p role="status"><span className="hear">{items[at].name}, {items[at].note}. </span>{t.countOf(at + 1, items.length)}</p>
+          <button type="button" aria-label={t.after} onClick={() => turn(1)}><ChevronRight aria-hidden="true" /></button>
+        </div>
+        <ul className="thumbs" aria-label={label} ref={rail}>{items.map((x, i) => <li key={x.key}><button type="button" className={x.off ? 'off' : ''} aria-current={i === at} onClick={() => onPick(x.key)}><Plate dish={x.dish} /><span><strong>{x.name}</strong><small>{x.note}</small></span></button></li>)}</ul>
+      </>}
+    </section>
+  );
+}
+
+/** A page with nothing to choose: a wrong link, or a plan that is over. */
+export const EmptyPlate = ({ title, children }) => <section className="stage bare"><div className="platter"><div><Plate /></div></div><div className="say"><h2 className="title">{title}</h2>{children}</div></section>;
 
 export function GuestHead({ title, sub, children }) {
   return <header className="guest-head"><span className="mark" aria-hidden="true">{[...title][0]}</span><div><h1>{title}</h1>{sub && <p>{sub}</p>}</div>{children}</header>;
