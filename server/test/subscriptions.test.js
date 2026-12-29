@@ -462,7 +462,8 @@ test('a request cooks and bills nothing until accepted', async () => {
   const heard = new AbortController();
   const events = await fetch(`${base}/events?outlet=${main._id}`, { headers: { cookie: jars.cashier }, signal: heard.signal });
   const reader = events.body.getReader();
-  const r = await ask(plan);
+  const original = { key: crypto.randomUUID() };
+  const r = await ask(plan, original);
   assert.equal(r.status, 201);
   assert.deepEqual(Object.keys(r.body), ['token']);
   let seen = '';
@@ -480,6 +481,12 @@ test('a request cooks and bills nothing until accepted', async () => {
   const bills = await M.Order.find({ 'lines.name': plan.name });
   assert.equal(bills.length, 1);
   assert.equal(bills[0].status, 'paid');
+  // A replaced link cannot be had again by sending the original request once more, from a lost phone for one.
+  const { token: next } = await ok('manager', 'POST', `/subscriptions/${sub._id}/link`);
+  const replay = await ask(plan, original);
+  assert.ok(!JSON.stringify(replay.body).includes(next), 'the replay gave out the new link');
+  assert.equal(String((await S.Subscription.findOne({ token: next }))._id), String(sub._id));
+  assert.equal((await ok('guest', 'GET', `/public/plan/${next}`)).status, 'active');
 });
 
 test('the same request twice is one subscription', async () => {

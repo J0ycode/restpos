@@ -233,9 +233,10 @@ r.get('/subscriptions/:id/link', counter, async (req, res) => res.json(linkView(
 r.post('/subscriptions/:id/link', manager, async (req, res) => {
   const sub = await tx(async (session) => {
     const s = await Subscription.findOneAndUpdate(
-      { _id: idParam(req), outletId: req.outletId }, { token: token(), touchedAt: new Date() }, { returnDocument: 'after', session },
+      { _id: idParam(req), outletId: req.outletId }, { token: token(), requestKey: null, touchedAt: new Date() }, { returnDocument: 'after', session },
     );
     if (!s) fail(404, 'Subscription not found');
+    // The request key goes too: sending the original request again would otherwise return the new link.
     // Whoever had the old link must not keep getting notices.
     await PushDevice.deleteMany({ subscriptionId: s._id }, { session });
     await logIn(session, req.outletId, req.user, 'Meal plan link replaced', `${s.planName} for ${s.name}`);
