@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Copy, ExternalLink, LoaderCircle, Plus, QrCode, Share2, Trash2, TriangleAlert } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { computeTotals, TAX_RATES } from '../../../shared/billing.js';
-import { isOffline, patch, post, put, useData } from '../api.js';
+import { dropPlanSale, isOffline, keepPlanSale, keptPlanSale, patch, post, put, useData } from '../api.js';
 import { qrImage } from '../print.jsx';
 import { day, Dialog, Empty, Loading, Page, rupees, SearchBox, Table, Tabs, today, toPaise, useAct, useApp } from '../ui.jsx';
 
@@ -57,8 +57,6 @@ export default function Subscriptions() {
   const [sharing, setSharing] = useState(false);
   const subs = useData('/subscriptions');
   const plans = useData('/subscriptions/plans');
-  // A sale whose reply was lost. It is kept here with its key, so sending it again never charges twice.
-  const draft = useRef(null);
   // The page can stay open past midnight.
   useEffect(() => {
     const timer = setInterval(() => setNow(today()), 30000);
@@ -66,8 +64,8 @@ export default function Subscriptions() {
   }, []);
   // The list starts with the newest, and whoever asked first is answered first.
   const waiting = (subs.data || []).filter((s) => s.status === 'requested').reverse();
-  const openMenu = (planName) => {
-    setPlanId(plans.data?.find((p) => p.name === planName)?._id || '');
+  const openMenu = (id) => {
+    setPlanId(id);
     setTab('menu');
   };
   const tabs = [['tomorrow', waiting.length ? `Tomorrow (${waiting.length} new)` : 'Tomorrow'], ['subscribers', 'Subscribers'], ...(manager ? [['plans', 'Plans'], ['menu', 'Menu'], ['settings', 'Settings']] : [])];
@@ -75,7 +73,7 @@ export default function Subscriptions() {
     <Page title="Subscriptions" actions={<button type="button" onClick={() => setSharing(true)}><Share2 aria-hidden="true" />Share plans page</button>}>
       <Tabs tabs={tabs} value={tab} onChange={setTab} />
       {tab === 'tomorrow' && <DayTab {...{ now, manager, subs, waiting, openMenu }} />}
-      {tab === 'subscribers' && <Subscribers {...{ now, manager, subs, plans, draft }} />}
+      {tab === 'subscribers' && <Subscribers {...{ now, manager, subs, plans }} />}
       {tab === 'plans' && <PlansTab plans={plans} />}
       {tab === 'menu' && <MenuTab {...{ now, plans, planId, setPlanId }} />}
       {tab === 'settings' && <SettingsTab />}
@@ -111,9 +109,18 @@ function SharePlans({ onClose }) {
 function PlanLink({ sub, manager, onClose }) {
   const state = useData(`/subscriptions/${sub._id}/link`);
   const { save, busy, error } = useSave();
-  const make = () => save(async () => { await post(`/subscriptions/${sub._id}/link`); await state.reload(); }, 'New link ready. Send it to the customer.');
+  // The link this page made. The one loaded before it is dead.
+  const [made, setMade] = useState(null);
+  const make = () => save(async () => {
+    try {
+      setMade(await post(`/subscriptions/${sub._id}/link`));
+    } catch (e) {
+      if (isOffline(e)) setMade({ unknown: true });
+      throw e;
+    }
+  }, 'New link ready. Send it to the customer.');
   return <Dialog title={`Private page of ${sub.name}`} onClose={onClose}>
-    <Loading state={state}>{({ path }) => <>
+    {made?.unknown ? <><Refused error={error} /><p>The old link may have stopped working. Close this and open it again to see the current one.</p></> : <Loading state={state}>{(loaded) => { const { path } = made ?? loaded; return <>
       {path
         ? <><p>Let {sub.name} scan this, or send them the link. Anyone who has it can cancel meals on this plan, so share it with nobody else.</p><LinkBox url={window.location.origin + path} label="Private page" /></>
         : <p>This plan has no link{manager ? '. Make one and send it to the customer.' : '. Ask a manager to make one.'}</p>}
@@ -121,7 +128,7 @@ function PlanLink({ sub, manager, onClose }) {
         ? <button type="button" className="danger" disabled={busy} onClick={() => window.confirm(`Replace the link of ${sub.name}? The old link stops working. ${sub.name} must open the new one and turn on phone notifications again.`) && make()}>Replace link</button>
         : <button type="button" className="primary" disabled={busy} onClick={make}>Make a link</button>}</div>}
       <Refused error={error} />
-    </>}</Loading>
+    </>; }}</Loading>}
   </Dialog>;
 }
 
@@ -188,7 +195,7 @@ function DayView({ d, date, now, manager, outlet, busy, send, openMenu }) {
     ))}</div></section>}
     {d.warnings.length > 0 && <section aria-labelledby="problems" className="card hot"><h2 id="problems">Needs attention</h2>{d.warnings.map((w) => {
       const [title, todo, food] = warningText(w, manager);
-      return <div className="spread" style={{ alignItems: 'center' }} key={title + w.detail}><div><h3><TriangleAlert className="lucide bad-text" style={{ verticalAlign: '-3px', marginRight: 6 }} aria-hidden="true" />{title}</h3><p>{todo}</p></div>{food && manager && <button type="button" onClick={() => openMenu(w.planName)}>Set food</button>}</div>;
+      return <div className="spread" style={{ alignItems: 'center' }} key={`${w.kind} ${w.planId} ${w.meal} ${w.detail}`}><div><h3><TriangleAlert className="lucide bad-text" style={{ verticalAlign: '-3px', marginRight: 6 }} aria-hidden="true" />{title}</h3><p>{todo}</p></div>{food && manager && <button type="button" onClick={() => openMenu(w.planId)}>Set food</button>}</div>;
     })}</section>}
     <div className="two">
       <section className="form" aria-labelledby="to-cook"><h2 id="to-cook">Food to cook</h2>
@@ -243,7 +250,7 @@ function Accept({ sub, now, onClose, onDone }) {
   return <Dialog title={`Accept ${sub.name}`} onClose={() => busy || onClose()}><Loading state={first}>{({ startFrom }) => {
     const late = sub.startDate < startFrom;
     const chosen = { ...v, startDate: v.startDate || (late ? startFrom : sub.startDate) };
-    return <form className="form" onSubmit={(e) => { e.preventDefault(); save(async () => { const s = await post(`/subscriptions/${sub._id}/accept`, payBody(chosen)); onDone(); setSold(s); }); }}>
+    return <form className="form" onSubmit={(e) => { e.preventDefault(); save(async () => { const s = await post(`/subscriptions/${sub._id}/accept`, { ...payBody(chosen), total: totalOf(outlet, sub).total }); onDone(); setSold(s); }); }}>
       <p>{sub.planName}, {count(sub.portions, 'portion')}, {GETS[sub.type].toLowerCase()}. Take the payment before you accept.</p>
       {late && <p className="notice info">{sub.name} asked to start on {day(sub.startDate)}. It is too late for that day, so check the new first day with them.</p>}
       <PayFields v={chosen} set={set} now={now} focus />
@@ -266,11 +273,11 @@ function Sold({ sub, onClose }) {
 }
 
 const newSale = () => ({ key: crypto.randomUUID(), lost: false, v: { planId: '', name: '', phone: '', address: '', portions: 1, type: 'pickup', startDate: '', mode: '', ref: '' } });
-function AddSubscriber({ plans, now, draft, onClose, onDone }) {
-  const { outlet } = useApp();
+function AddSubscriber({ plans, now, onClose, onDone }) {
+  const { outlet, user } = useApp();
   const first = useData(startPath(now));
-  // One key for this form, however often it is sent.
-  const [sale, setSale] = useState(() => draft.current || newSale());
+  // One key for this form, however often it is sent. A sale whose reply never came is still kept, with its key.
+  const [sale, setSale] = useState(() => { const kept = keptPlanSale(); return kept ? { ...kept, lost: true } : newSale(); });
   const [sold, setSold] = useState(null);
   const { save, busy, error } = useSave();
   const { v } = sale;
@@ -278,24 +285,28 @@ function AddSubscriber({ plans, now, draft, onClose, onDone }) {
   const set = (k) => (e) => change(k, e.target.value);
   const plan = plans.find((p) => p._id === v.planId);
   const portions = Math.max(1, Number(v.portions) || 1);
+  // A form that may have been saved is sent again with the total it had.
+  const total = sale.lost ? sale.total : plan && totalOf(outlet, { ...plan, portions }).total;
   if (sold) return <Sold sub={sold} onClose={onClose} />;
   const send = (startFrom) => save(async () => {
     const { planId, name, phone, type, address } = v;
     const pay = payBody({ ...v, startDate: v.startDate || startFrom });
+    // Saved first: this page may be closed before the reply comes.
+    keepPlanSale({ key: sale.key, v: { ...v, startDate: pay.startDate }, total, userId: user._id });
     try {
-      const s = await post('/subscriptions', { key: sale.key, planId, name, phone, type, portions, ...(type === 'delivery' && { address }), ...pay });
-      draft.current = null;
+      const s = await post('/subscriptions', { key: sale.key, planId, name, phone, type, portions, ...(type === 'delivery' && { address }), ...pay, total });
+      dropPlanSale();
       onDone();
       setSold(s);
     } catch (e) {
-      if (isOffline(e)) {
-        draft.current = { ...sale, lost: true };
-        setSale(draft.current);
-      }
+      // Only these say that nothing was sold. After a fault on the server or on the way, nobody knows.
+      const refused = [400, 404, 409].includes(e.status) || (!sale.lost && e.status > 0 && e.status < 500);
+      if (refused) dropPlanSale();
+      setSale((s) => ({ ...s, total, lost: !refused, v: { ...s.v, startDate: refused ? s.v.startDate : pay.startDate } }));
       throw e;
     }
   });
-  const again = () => { draft.current = null; setSale(newSale()); };
+  const again = () => { dropPlanSale(); setSale(newSale()); };
   return <Dialog wide title="Add subscriber" onClose={() => busy || onClose()}><Loading state={first}>{({ startFrom }) => (
     <form className="form" onSubmit={(e) => { e.preventDefault(); send(startFrom); }}>
       {sale.lost && <div className="notice info" style={{ gridColumn: '1 / -1' }}><span>The server did not answer, so this plan may already be sold. Send it again: it is never charged twice.</span><button type="button" disabled={busy} onClick={() => window.confirm('Start an empty form? First check the list, because this plan may already be sold.') && again()}>Start again</button></div>}
@@ -309,16 +320,16 @@ function AddSubscriber({ plans, now, draft, onClose, onDone }) {
       {v.type === 'delivery' && <label className="field"><span>Delivery address</span><textarea rows="2" required maxLength={300} value={v.address} onChange={set('address')} /></label>}
       <PayFields v={{ ...v, startDate: v.startDate || startFrom }} set={set} now={now} />
       </fieldset>
-      {plan ? <Sum price={plan.price} taxRate={plan.taxRate} portions={portions} /> : <p className="mute" style={{ gridColumn: '1 / -1' }}>Choose a plan to see the total.</p>}
+      {sale.lost ? <p style={{ gridColumn: '1 / -1' }}>The total of this sale is <strong>{rupees(total)}</strong>, with tax.</p> : plan ? <Sum price={plan.price} taxRate={plan.taxRate} portions={portions} /> : <p className="mute" style={{ gridColumn: '1 / -1' }}>Choose a plan to see the total.</p>}
       <Refused error={error} />
-      <div className="row end"><Send busy={busy} disabled={!plan && !sale.lost}>{plan ? `Add, ${rupees(totalOf(outlet, { ...plan, portions }).total)} paid` : 'Add'}</Send></div>
+      <div className="row end"><Send busy={busy} disabled={!plan && !sale.lost}>{total === undefined ? 'Add' : `Add, ${rupees(total)} paid`}</Send></div>
     </form>
   )}</Loading></Dialog>;
 }
 
 /* ---- subscribers ---- */
 const SHOW = { now: ['Active and waiting', ['active', 'requested']], over: ['Finished, ended or rejected', ['finished', 'ended', 'rejected']], all: ['Everyone', Object.keys(STATUS)] };
-function Subscribers({ now, manager, subs, plans, draft }) {
+function Subscribers({ now, manager, subs, plans }) {
   const [q, setQ] = useState('');
   const [show, setShow] = useState('now');
   const [open, setOpen] = useState(null);
@@ -344,7 +355,7 @@ function Subscribers({ now, manager, subs, plans, draft }) {
   return <>
     <div className="row bar"><SearchBox label="Search name, phone or plan" value={q} onChange={(e) => setQ(e.target.value)} />
       <select style={{ width: 'auto' }} aria-label="Show" value={show} onChange={(e) => setShow(e.target.value)}>{Object.entries(SHOW).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}</select>
-      <button type="button" className="primary" disabled={!onSale.length} onClick={() => setOpen({ kind: 'add' })}><Plus aria-hidden="true" />Add subscriber</button></div>
+      <button type="button" className="primary" disabled={!onSale.length && !keptPlanSale()} onClick={() => setOpen({ kind: 'add' })}><Plus aria-hidden="true" />Add subscriber</button></div>
     {plans.data && !onSale.length && <p className="mute">No plan is on sale, so nobody can be added yet. {manager ? 'Add one under Plans.' : 'Ask a manager to add one.'}</p>}
     {!plans.data && plans.error && <p className="notice" role="alert">Plans could not be loaded. {plans.error.message} <button type="button" onClick={plans.reload}>Try again</button></p>}
     <Stale state={subs} />
@@ -362,7 +373,7 @@ function Subscribers({ now, manager, subs, plans, draft }) {
       { label: 'Last meal', get: (s) => <span style={{ whiteSpace: 'nowrap' }}>{day(s.endDate)}</span> },
       { label: 'Actions', num: true, get: actions },
     ]} />)}</Loading>
-    {open?.kind === 'add' && <AddSubscriber {...{ plans: onSale, now, draft }} onClose={close} onDone={subs.reload} />}
+    {open?.kind === 'add' && <AddSubscriber {...{ plans: onSale, now }} onClose={close} onDone={subs.reload} />}
     {sub && open.kind === 'accept' && <Accept sub={sub} now={now} onClose={close} onDone={subs.reload} />}
     {sub && open.kind === 'meals' && <Meals {...{ sub, now, manager }} onClose={close} onDone={subs.reload} />}
     {sub && open.kind === 'link' && <PlanLink sub={sub} manager={manager} onClose={close} />}
@@ -527,6 +538,9 @@ const Dishes = ({ dishes, items }) => <span>{dishes.map((d, i) => {
   return <span key={i} style={{ display: 'block' }} className={bad ? 'bad-text' : ''}>{bad || <>{d.qty > 1 && `${d.qty} × `}{sized({ name: item.name, variant: d.variant })}{!item.available && <span className="bad-text"> (sold out)</span>}</>}</span>;
 })}</span>;
 
+/** The size a row really has, or an empty text when the dish has no sizes or no longer has that one. */
+const sizeOf = (variant, item) => (item?.variants.some((v) => v.name === variant) ? variant : '');
+
 function FoodDialog({ plan, edit, setEdit, find, now, items, onDone }) {
   const { date, weekday, meal } = edit;
   const own = find(meal, date ? { date } : { weekday });
@@ -549,12 +563,12 @@ function FoodForm({ plan, items, on, saved, dated, start, close, onDone }) {
   const set = (id, more) => setRows((l) => l.map((r) => (r.id === id ? { ...r, ...more } : r)));
   const send = (dishes, done) => save(async () => { await put(`/subscriptions/plans/${plan._id}/menu`, { ...on, dishes }); onDone(); close(); }, done);
   const sorted = [...items].sort((a, b) => a.name.localeCompare(b.name));
-  return <form className="form" onSubmit={(e) => { e.preventDefault(); send(rows.map(({ itemId, variant, qty }) => ({ itemId, variant, qty: Number(qty) })), 'Food saved'); }}>
+  return <form className="form" onSubmit={(e) => { e.preventDefault(); send(rows.map(({ itemId, variant, qty }) => ({ itemId, variant: sizeOf(variant, items.find((x) => x._id === itemId)), qty: Number(qty) })), 'Food saved'); }}>
     <fieldset><legend>Food for one portion</legend>{rows.map((r, i) => {
       const item = items.find((x) => x._id === r.itemId);
       return <div className="form-row" key={r.id}>
         <select required aria-label={`Dish ${i + 1}`} style={{ flex: '3 1 180px' }} value={item ? r.itemId : ''} onChange={(e) => set(r.id, { itemId: e.target.value, variant: '' })}><option value="" disabled>{r.itemId && !item ? 'Deleted dish, choose another' : 'Choose a dish'}</option>{sorted.map((x) => <option key={x._id} value={x._id}>{x.name}{!x.available && ' (sold out)'}</option>)}</select>
-        {item?.variants.length > 0 && <select required aria-label={`Size of dish ${i + 1}`} style={{ flex: '2 1 110px' }} value={item.variants.some((x) => x.name === r.variant) ? r.variant : ''} onChange={(e) => set(r.id, { variant: e.target.value })}><option value="" disabled>Size</option>{item.variants.map((x) => <option key={x.name}>{x.name}</option>)}</select>}
+        {item?.variants.length > 0 && <select required aria-label={`Size of dish ${i + 1}`} style={{ flex: '2 1 110px' }} value={sizeOf(r.variant, item)} onChange={(e) => set(r.id, { variant: e.target.value })}><option value="" disabled>Size</option>{item.variants.map((x) => <option key={x.name}>{x.name}</option>)}</select>}
         <input type="number" required min="1" max="20" step="1" aria-label={`Quantity of dish ${i + 1}`} style={{ flex: '0 0 76px' }} value={r.qty} onChange={(e) => set(r.id, { qty: e.target.value })} />
         <button type="button" className="ghost icon" aria-label={`Remove dish ${i + 1}`} disabled={rows.length === 1} onClick={() => setRows((l) => l.filter((x) => x.id !== r.id))}><Trash2 aria-hidden="true" /></button>
       </div>;

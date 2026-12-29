@@ -329,6 +329,45 @@ test('a plan sold after a meal time has not missed it', async () => {
   assert.deepEqual(warned(await S.dayView(main._id, past, when(lib.istDate(), '10:00')), plan), ['missed']);
 });
 
+test('a sale is refused when its total is not what staff saw', async () => {
+  const plan = await newPlan();
+  const request = await asked(plan);
+  const bills = () => M.Order.countDocuments({ 'lines.name': plan.name });
+  const key = crypto.randomUUID();
+  // 2 portions of 150000 with 5% tax, and 1 portion for the request.
+  for (const [path, body, right] of [
+    ['/subscriptions', { ...buy(plan), key }, 315000], [`/subscriptions/${request._id}/accept`, { mode: 'cash' }, 157500],
+  ]) {
+    const before = await bills();
+    const seqs = await M.CashMove.countDocuments();
+    const wrong = await call('cashier', 'POST', path, { ...body, total: right - 100 });
+    assert.equal(wrong.status, 409);
+    assert.match(wrong.body.error, /Reload the page and check the price/);
+    assert.equal(await bills(), before);
+    assert.equal(await M.CashMove.countDocuments(), seqs);
+    assert.equal((await call('cashier', 'POST', path, { ...body, total: 1.5 })).status, 400);
+    const { orderId } = await ok('cashier', 'POST', path, { ...body, total: right });
+    assert.equal((await M.Order.findById(orderId)).totals.total, right);
+  }
+  // A sale already saved is answered with itself, whatever the price is by now.
+  await ok('cashier', 'POST', '/subscriptions', { ...buy(plan), key, total: 1 });
+  assert.equal(await bills(), 2);
+});
+
+test('a warning names the plan as it is called now', async () => {
+  const { plan, sub } = await sold();
+  const date = '2030-04-08';
+  const name = `${plan.name} renamed`;
+  await ok('manager', 'PATCH', `/subscriptions/plans/${plan._id}`, { name });
+  const mine = async () => (await view(date, '08:00')).warnings.filter((w) => String(w.planId) === String(plan._id));
+  assert.deepEqual((await mine()).map((w) => [w.kind, w.planName, w.meal]), [['noMenu', name, 'lunch']]);
+  await setMenu(plan, date);
+  await M.Item.updateOne({ _id: item('RC01') }, { available: false });
+  assert.deepEqual((await mine()).map((w) => [w.kind, w.planName]), [['soldOut', name]]);
+  await M.Item.updateOne({ _id: item('RC01') }, { available: true });
+  await stop(sub);
+});
+
 test('the last meal is made only once', async () => {
   const date = '2030-02-18';
   await ok('manager', 'PATCH', '/subscriptions/settings', { dinner: { createAt: '14:00' } });

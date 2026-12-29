@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { PrintAlerts } from './PrintAlerts.jsx';
 import { Armchair, BookOpen, CalendarCheck, CalendarHeart, ChartColumn, ChevronsUpDown, ChefHat, CirclePlus, Clock3, CloudOff, Download, KeyRound, LayoutGrid, LogOut, Megaphone, Package, QrCode, ReceiptText, Settings2, Sun, UserRound, UsersRound, Wallet } from 'lucide-react';
 import { BrowserRouter, Navigate, NavLink, Outlet as Slot, Route, Routes, useLocation } from 'react-router-dom';
-import { dropSale, get, getOutlet, listen, outbox, ping, post, sendSales, setOutlet, useData } from './api.js';
+import { dropSale, forgetPlanSales, get, getOutlet, listen, outbox, ping, post, sendSales, setOutlet, useData } from './api.js';
 import { App, Ask, chime, clock, Dialog, rupees, useApp, useToasts } from './ui.jsx';
 import { PrintArea } from './print.jsx';
 import Dashboard from './pages/Dashboard.jsx';
@@ -151,6 +151,7 @@ function Staff() {
   const [jobs, setJobs] = useState([]);
   const print = useCallback((job) => setJobs((l) => [...l, { id: crypto.randomUUID(), job }]), []);
   const accept = useCallback((data) => {
+    forgetPlanSales(data.user._id);
     if (data.outlets.length && !data.outlets.some((o) => o._id === getOutlet())) setOutlet(data.outlets[0]._id);
     setMe(data);
   }, []);
@@ -165,7 +166,7 @@ function Staff() {
   const ctx = useMemo(() => me?.user && {
     ...me, outlet: me.outlets.find((o) => o._id === getOutlet()), toast, print, refresh,
     may: (...roles) => me.user.role === 'owner' || roles.includes(me.user.role),
-    signOut: async () => { await post('/logout').catch(() => {}); localStorage.removeItem('tk.cache./me'); setMe(null); },
+    signOut: async () => { await post('/logout').catch(() => {}); forgetPlanSales(); localStorage.removeItem('tk.cache./me'); setMe(null); },
   }, [me, toast, refresh, print]);
   if (me === undefined) return <p className="empty">Loading…</p>;
   if (me?.failed) return <div className="empty"><p>{me.failed}</p><button type="button" onClick={refresh}>Try again</button></div>;

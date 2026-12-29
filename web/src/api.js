@@ -27,7 +27,7 @@ const setReachable = (yes) => {
 };
 export const ping = () => fetch('/api/health', { signal: AbortSignal.timeout(8000) }).then((r) => setReachable(r.ok), () => setReachable(false));
 // A connection that hangs is as good as none. Selling must not wait for it.
-const hurry = (method, path) => (path.startsWith('/orders') || (method === 'GET' && KEEP.includes(path)) ? AbortSignal.timeout(10000) : undefined);
+const hurry = (method, path) => (path.startsWith('/orders') || (method === 'GET' && KEEP.includes(path)) || (method === 'POST' && /^\/subscriptions(\/\w+\/accept)?$/.test(path)) ? AbortSignal.timeout(10000) : undefined);
 
 export async function api(method, path, body) {
   const key = `tk.cache.${path === '/me' ? '' : outletId}${path}`;
@@ -125,6 +125,16 @@ export function useData(path) {
   }, [path, reload]);
   return { ...state, reload };
 }
+
+/* ---- a meal plan sale whose reply has not come ---- */
+// It holds a customer's details, so it stays in this tab and only for the person who took the payment.
+const PLAN_SALE = 'tk.plansale.';
+const planSaleKey = () => PLAN_SALE + outletId;
+export const keptPlanSale = () => JSON.parse(sessionStorage.getItem(planSaleKey()) || 'null');
+export const keepPlanSale = (sale) => sessionStorage.setItem(planSaleKey(), JSON.stringify(sale));
+export const dropPlanSale = () => sessionStorage.removeItem(planSaleKey());
+/** Forgets the kept sales of every outlet, except those of this user. */
+export const forgetPlanSales = (userId) => Object.keys(sessionStorage).filter((k) => k.startsWith(PLAN_SALE) && (!userId || JSON.parse(sessionStorage.getItem(k)).userId !== userId)).forEach((k) => sessionStorage.removeItem(k));
 
 /* ---- sales made without a connection ---- */
 const BOX = 'tk.outbox';

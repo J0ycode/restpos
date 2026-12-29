@@ -121,8 +121,9 @@ export async function oncePerKey(outletId, key, planId, phone, save) {
 /**
  * Takes payment for a plan and makes its subscription active, all in one transaction.
  * sub is a new one that is not saved yet, or one the customer requested.
+ * total is what staff were shown. The price or the tax setting may have changed since then.
  */
-export async function sell(outlet, sub, { mode, ref }, user, now = new Date()) {
+export async function sell(outlet, sub, { mode, ref, total }, user, now = new Date()) {
   const byStaff = sub.isNew;
   const settings = await settingsOf(outlet._id);
   let order;
@@ -140,6 +141,7 @@ export async function sell(outlet, sub, { mode, ref }, user, now = new Date()) {
       // No menu item and no station, so nothing reaches the kitchen or uses stock.
       lines: [{ name: s.planName, qty: s.portions, unitPrice: s.price, taxRate: s.taxRate, taxType: 'GST', station: '', addons: [] }],
     }, session);
+    if (total !== undefined && total !== order.totals.total) fail(409, `The total is now ₹${order.totals.total / 100}. Nothing was billed. Reload the page and check the price.`);
     await settle(order, outlet, [{ mode, ref, amount: order.totals.total }], user.name, session, now);
     await order.save({ session });
     Object.assign(s, { status: 'active', orderId: order._id, customerId: order.customerId, touchedAt: now });
@@ -280,10 +282,11 @@ export async function dayView(outletId, date, now = new Date()) {
   const subs = await Subscription.find({
     outletId, $or: [{ status: 'active' }, { _id: { $in: [...slots, ...later, ...extras].map((s) => s.subscriptionId) } }],
   }).lean();
-  const [devices, history, bills] = await Promise.all([
+  const [devices, history, bills, plans] = await Promise.all([
     PushDevice.find({ outletId }, 'subscriptionId').lean(),
     MealSlot.find({ outletId, subscriptionId: { $in: subs.map((s) => s._id) } }, 'subscriptionId date meal status').lean(),
     Order.find({ outletId, _id: { $in: subs.map((s) => s.orderId) } }, 'paidAt').lean(),
+    Plan.find({ outletId, _id: { $in: subs.map((s) => s.planId) } }, 'name').lean(),
   ]);
   const byId = new Map(subs.map((s) => [String(s._id), s]));
   const notified = new Set(devices.map((d) => String(d.subscriptionId)));
@@ -291,17 +294,20 @@ export async function dayView(outletId, date, now = new Date()) {
   const paidAt = new Map(bills.map((o) => [String(o._id), o.paidAt]));
 
   const dishes = new Map();
-  const cooked = []; // Every line to be cooked, with its plan and meal.
-  const add = (lines, planName, meal) => {
+  const cooked = []; // Every line to be cooked, with its subscription and meal.
+  const add = (lines, sub, meal) => {
     for (const l of lines.filter((x) => x.status !== 'void')) {
       const key = JSON.stringify([l.name, l.variant || '']);
       if (!dishes.has(key)) dishes.set(key, { name: l.name, variant: l.variant || '', qty: 0 });
       dishes.get(key).qty += l.qty;
-      cooked.push({ line: l, planName, meal });
+      cooked.push({ line: l, sub, meal });
     }
   };
   const warnings = new Map();
-  const warn = (kind, planName, meal, detail) => warnings.set(JSON.stringify([kind, planName, meal, detail]), { kind, planName, meal, detail });
+  // A subscription keeps the name its plan had when it was bought. Staff look for the one it has now.
+  const warn = (kind, { planId, planName: bought }, meal, detail) => warnings.set(JSON.stringify([kind, planId, meal, detail]), {
+    kind, planId, planName: plans.find((p) => String(p._id) === String(planId))?.name ?? bought, meal, detail,
+  });
   const named = (s) => {
     const sub = byId.get(String(s.subscriptionId));
     return { _id: s._id, subscriptionId: s.subscriptionId, name: sub?.name, planName: sub?.planName, meal: s.meal, by: s.by, orderId: s.orderId };
@@ -309,7 +315,7 @@ export async function dayView(outletId, date, now = new Date()) {
 
   const made = slots.filter((s) => s.status === 'made');
   const orders = await Order.find({ outletId, _id: { $in: made.map((s) => s.orderId) } }, 'lines').lean();
-  for (const s of made) add(orders.find((o) => String(o._id) === String(s.orderId))?.lines || [], named(s).planName, s.meal);
+  for (const s of made) add(orders.find((o) => String(o._id) === String(s.orderId))?.lines || [], byId.get(String(s.subscriptionId)), s.meal);
 
   // Subscribers of one plan share its menu, so each menu is checked once.
   const menus = new Map();
@@ -336,8 +342,8 @@ export async function dayView(outletId, date, now = new Date()) {
       // upcoming leaves out skipped and made meals, ended times and meals beyond the plan's count.
       for (const { meal } of upcoming(sub, mine, today, now, settings).filter((x) => x.date === date)) {
         const menu = await menuLines(sub, meal);
-        if (menu.lines) add(menu.lines.map((l) => ({ ...l, qty: l.qty * sub.portions })), sub.planName, meal);
-        else warn(menu.kind, sub.planName, meal, menu.detail);
+        if (menu.lines) add(menu.lines.map((l) => ({ ...l, qty: l.qty * sub.portions })), sub, meal);
+        else warn(menu.kind, sub, meal, menu.detail);
       }
     }
     for (const day of new Set([today, past ?? today])) {
@@ -348,7 +354,7 @@ export async function dayView(outletId, date, now = new Date()) {
         if (now < until || !running || !isDue(sub, day, meal) || mine.some((s) => s.date === day && s.meal === meal)) continue;
         // A plan paid for after the meal time has not missed that meal.
         if (paidAt.get(String(sub.orderId)) >= until) continue;
-        warn('missed', sub.planName, meal, `${sub.name}, ${day}`);
+        warn('missed', sub, meal, `${sub.name}, ${day}`);
       }
     }
   }
@@ -356,10 +362,10 @@ export async function dayView(outletId, date, now = new Date()) {
   if (date >= today) {
     const ids = cooked.flatMap(({ line }) => [line.itemId, ...(line.parts || []).map((p) => p.itemId)]);
     const out = await Item.find({ outletId, _id: { $in: ids }, available: false }, 'name').lean();
-    for (const { line, planName, meal } of cooked) {
+    for (const { line, sub, meal } of cooked) {
       for (const { itemId } of [line, ...(line.parts || [])]) {
         const item = out.find((i) => String(i._id) === String(itemId));
-        if (item) warn('soldOut', planName, meal, item.name);
+        if (item) warn('soldOut', sub, meal, item.name);
       }
     }
   }

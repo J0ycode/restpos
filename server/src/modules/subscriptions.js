@@ -128,7 +128,7 @@ r.post('/subscriptions/slots/:id/cancel', counter, async (req, res) => {
 });
 
 /* ---- subscriptions ---- */
-const zPay = { mode: z.enum(['cash', 'upi', 'card']), ref: zText(60).optional() };
+const zPay = { mode: z.enum(['cash', 'upi', 'card']), ref: zText(60).optional(), total: z.number().int().optional() };
 const findSub = async (req, session = null) => (await Subscription.findOne({ _id: idParam(req), outletId: req.outletId }).session(session))
   || fail(404, 'Subscription not found');
 
@@ -162,13 +162,13 @@ const checkAddress = (b) => { if (b.type === 'delivery' && !b.address) fail(400,
 
 r.post('/subscriptions', counter, async (req, res) => {
   const b = parse(z.object({ planId: zId, ...zSubscriber, ...zPay, key: z.string().uuid().optional() }), req.body);
-  const { planId, mode, ref, key, ...details } = b;
+  const { planId, mode, ref, total, key, ...details } = b;
   checkAddress(details);
   const sub = await oncePerKey(req.outletId, key, planId, details.phone, async () => {
     const plan = await Plan.findOne({ _id: planId, outletId: req.outletId, active: true });
     if (!plan) fail(400, 'This plan is not on sale');
     const fresh = new Subscription({ ...details, ...copyPlan(plan), outletId: req.outletId, requestKey: key });
-    return sell(req.outlet, fresh, { mode, ref }, req.user);
+    return sell(req.outlet, fresh, { mode, ref, total }, req.user);
   });
   res.status(201).json(await row(req, sub));
 });
