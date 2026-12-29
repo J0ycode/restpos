@@ -1,5 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "container",
-  "regions": ["sin1"]
+  "regions": ["sin1"],
+  "schedules": {
+    "meal-plans": { "schedule": "*/15 6-22 * * *", "timezone": "Asia/Kolkata", "root": ".", "entrypoint": "Dockerfile", "run": ["node", "server/src/run-due.js"] }
+  }
 }

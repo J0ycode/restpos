@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { init } from '../src/db.js';
 import { billSlip } from '../src/services/escpos.js';
 import { addDays } from '../src/services/meal-dates.js';
@@ -1153,6 +1155,67 @@ test('start dates must be real and at most 60 days ahead', async () => {
     ['manager', 'PUT', `/subscriptions/plans/${plan._id}/menu`, { meal: 'lunch', date: bad, dishes: [] }],
     ['cashier', 'GET', `/subscriptions/day?date=${bad}`],
   ]) assert.equal((await call(role, method, path, body)).status, 400, path);
+});
+
+/* ---- the scheduled command ---- */
+/** Runs run-due.js as the schedule does. It gets everything through its environment, and is killed if it does not end by itself. */
+const runDue = (env) => new Promise((resolve) => {
+  execFile(process.execPath, [fileURLToPath(new URL('../src/run-due.js', import.meta.url))], {
+    env: { ...process.env, PUSH_PUBLIC_KEY: '', PUSH_PRIVATE_KEY: '', ...env }, timeout: 60000,
+  }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr }));
+});
+
+test('one run from the command line makes the meals', async (t) => {
+  // The command uses the real time, so this outlet's times cover the whole day. Settings like these can only be written here.
+  const settings = await S.settingsOf(main._id);
+  const before = { notifyAt: settings.notifyAt, cutoff: settings.cutoff, lunch: { createAt: settings.lunch.createAt, createUntil: settings.lunch.createUntil } };
+  await S.SubscriptionSetting.updateOne({ outletId: main._id }, { notifyAt: '00:00', cutoff: '24:00', lunch: { createAt: '00:00', createUntil: '24:00' } });
+  // A printer prints nothing sent before it was added, and its id says when that was. This one was added long ago.
+  await M.Outlet.updateOne({ _id: main._id }, { printers: [{ _id: '1'.padStart(24, '0'), name: 'Hot', host: '10.0.0.9', use: 'Kitchen' }] });
+  t.after(async () => {
+    await S.SubscriptionSetting.updateOne({ outletId: main._id }, before);
+    await M.Outlet.updateOne({ _id: main._id }, { printers: [] });
+  });
+  const today = lib.istDate();
+  const dueToday = async (name) => {
+    const { plan, sub } = await named(name);
+    // The days after today too, in case midnight passes during the test.
+    for (const days of [0, 1, 2]) await setMenu(plan, addDays(today, days));
+    await startsOn(sub, today);
+    return sub;
+  };
+  /** One meal, one order, one kitchen ticket and one notice. */
+  const madeOnce = async (sub, name) => {
+    assert.deepEqual((await slotsOf(sub)).map((s) => s.status), ['made']);
+    const orders = await M.Order.find({ outletId: main._id, 'customer.name': name, status: 'nocharge' });
+    assert.equal(orders.length, 1);
+    const [order] = orders;
+    assert.equal((await P.PrintJob.find({ outletId: main._id, label: `Kitchen ticket ${order.lines[0].kotNo} for #${order.number}` })).length, 1);
+    assert.equal((await noticesOf(sub)).length, 1);
+  };
+  const passes = (run) => assert.equal(run.code, 0, run.output);
+
+  // Alone first, so whatever it leaves behind is its own work.
+  const alone = await dueToday('Scheduled');
+  passes(await runDue());
+  await madeOnce(alone, 'Scheduled');
+
+  // Two runs and this process at the same moment, as when the server is awake.
+  const shared = await dueToday('Scheduled Twice');
+  const [first, second] = await Promise.all([runDue(), runDue(), S.createDueMeals(), S.sendNotices()]);
+  passes(first);
+  passes(second);
+  await madeOnce(shared, 'Scheduled Twice');
+  await madeOnce(alone, 'Scheduled');
+});
+
+test('the command ends with 1 and keeps the database address to itself when it cannot run', async () => {
+  for (const url of ['postgres://postgres:s3cret-word@127.0.0.1:1/postgres', 'postgres://postgres:s3cret-word@[bad/postgres']) {
+    const run = await runDue({ DATABASE_URL: url });
+    assert.equal(run.code, 1, run.output);
+    assert.match(run.output, /Meal plan run failed/);
+    assert.doesNotMatch(run.output, /s3cret-word/);
+  }
 });
 
 // Last, because it uses up this network's requests.

@@ -151,6 +151,24 @@ Without all three, no notification is sent and the button for them is hidden. Ev
 
 On an iPhone, notifications work only after the dashboard is added to the home screen.
 
+## Meal plans on a host that sleeps
+
+While the server runs, it makes due meals and sends notices every minute. A host that sleeps between visits, such as Vercel, stops that. This command does the same work once and then ends:
+
+```
+node server/src/run-due.js
+```
+
+It makes the meals that are due, queues their kitchen tickets for the printers and sends the notices. It is safe to run while the server is running. It needs the same settings as the server (`DATABASE_URL`, `JWT_SECRET`, and the notification keys if you use them). It ends with 1 if it cannot do its work, for example when it cannot reach the database. A failure for one outlet or one subscriber is only written to the log: the others still get theirs and the command ends with 0, so read the log too.
+
+`vercel.json` runs it on Vercel every 15 minutes from 6 AM to 10:45 PM, Indian time. There is no run at night, so the database can sleep. On the free Hobby plan 15 minutes is the most often allowed, and a run can be up to 15 minutes late. So set each meal's creation time early enough for the kitchen. Leave time between a meal's creation start and end too: a short window can fall between two runs.
+
+- Deploying it needs Vercel CLI 65.16 or later.
+- It has not been tested on Vercel yet. In particular, it is not confirmed that the project's environment variables, such as `DATABASE_URL`, reach a scheduled command.
+- Screens that are already open may not show a meal made by this command until they are reloaded.
+
+Hosting elsewhere with a server that never sleeps needs nothing more. If yours sleeps, run the command from cron or your host's scheduler.
+
 ## Automatic campaign messages (optional)
 
 Without these, campaigns give staff one WhatsApp link per customer. Set all three in `server/.env` to send through your own messaging service:
