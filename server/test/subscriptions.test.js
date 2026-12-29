@@ -404,7 +404,16 @@ test('cancelling a made meal gives it back', async () => {
   const url = `/subscriptions/slots/${slot._id}/cancel`;
   assert.equal((await call('cashier', 'POST', url)).status, 403);
   assert.equal((await slotsOf(sub))[0].status, 'made');
+  const stopped = new AbortController();
+  const events = await fetch(`${base}/events?outlet=${main._id}`, { headers: { cookie: jars.kitchen }, signal: stopped.signal });
+  const reader = events.body.getReader();
   await ok('manager', 'POST', url);
+  // The page's own refresh notice is sent last.
+  let seen = '';
+  while (!seen.includes('"kind":"data"')) seen += new TextDecoder().decode((await reader.read()).value);
+  stopped.abort();
+  const { number } = await M.Order.findById(slot.orderId);
+  assert.ok(seen.includes(`{"kind":"stopped","label":"#${number}"}`), seen);
   assert.equal((await slotsOf(sub))[0].status, 'skipped');
   assert.equal(await statusOf(sub), 'active');
   assert.equal((await M.Order.findById(slot.orderId)).status, 'cancelled');

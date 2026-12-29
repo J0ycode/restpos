@@ -196,7 +196,9 @@ export async function createDueMeals(now = new Date()) {
 
 /** Cancels the order of a meal that was already made, and gives the meal back. */
 export async function cancelMade(outlet, slotId, user) {
+  let cooking;
   const order = await tx(async (session) => {
+    cooking = false;
     const slot = await MealSlot.findOne({ _id: slotId, outletId: outlet._id }).session(session);
     if (!slot) fail(404, 'Meal not found');
     if (slot.status !== 'made') fail(409, 'This meal is not in the kitchen');
@@ -205,6 +207,7 @@ export async function cancelMade(outlet, slotId, user) {
     );
     const o = await Order.findOne({ _id: slot.orderId, outletId: outlet._id }).session(session);
     if (!o) fail(404, 'Order not found');
+    cooking = o.lines.some((l) => ['queued', 'preparing'].includes(l.status));
     await cancelOrder(o, 'Meal cancelled', user, session);
     recalc(o);
     await o.save({ session });
@@ -218,6 +221,7 @@ export async function cancelMade(outlet, slotId, user) {
     return o;
   });
   orderChanged(outlet, order);
+  if (cooking) publish(outlet._id, 'stopped', { label: `#${order.number}` });
   publish(outlet._id, 'data', { path: '/subscriptions' });
 }
 
