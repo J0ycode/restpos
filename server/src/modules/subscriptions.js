@@ -1,0 +1,211 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { priceLine, TAX_RATES } from '../../../shared/billing.js';
+import { allow, audit, fail, idParam, istDate, parse, publish, token, tx, zDate, zId, zName, zPhone, zText } from '../lib.js';
+import { AddonGroup, Item, Order } from '../models.js';
+import { logIn } from '../services/orders.js';
+import { endDate, MEALS } from '../services/meal-dates.js';
+import {
+  copyPlan, MealSlot, Plan, PlanMenu, PushDevice, sell, settingsOf, Subscription, SubscriptionSetting,
+} from '../services/subscriptions.js';
+
+const r = Router();
+const manager = allow('manager');
+const counter = allow('manager', 'cashier');
+const changed = (req) => publish(req.outletId, 'data', { path: '/subscriptions' });
+
+/* ---- settings ---- */
+const zTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM').refine((t) => t >= '06:00' && t <= '23:00', 'Use a time from 06:00 to 23:00');
+const zWindow = z.object({ createAt: zTime.optional(), createUntil: zTime.optional() });
+const minutes = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+const settingsView = ({ notifyAt, cutoff, lunch, dinner }) => ({
+  notifyAt, cutoff, lunch: { createAt: lunch.createAt, createUntil: lunch.createUntil }, dinner: { createAt: dinner.createAt, createUntil: dinner.createUntil },
+});
+
+r.get('/subscriptions/settings', manager, async (req, res) => res.json(settingsView(await settingsOf(req.outletId))));
+r.patch('/subscriptions/settings', manager, async (req, res) => {
+  const b = parse(z.object({ notifyAt: zTime.optional(), cutoff: zTime.optional(), lunch: zWindow.optional(), dinner: zWindow.optional() }), req.body);
+  const old = settingsView(await settingsOf(req.outletId));
+  const next = { ...old, ...b, lunch: { ...old.lunch, ...b.lunch }, dinner: { ...old.dinner, ...b.dinner } };
+  if (minutes(next.cutoff) - minutes(next.notifyAt) < 60) fail(400, 'Send the notice at least one hour before the cutoff');
+  for (const meal of MEALS) if (next[meal].createAt >= next[meal].createUntil) fail(400, `The ${meal} orders must start before they end`);
+  await SubscriptionSetting.updateOne({ outletId: req.outletId }, { $set: next });
+  changed(req);
+  res.json(next);
+});
+
+/* ---- plans ---- */
+const unique = (list) => new Set(list).size === list.length;
+const planFields = {
+  name: zName, period: z.enum(['weekly', 'monthly']), price: z.number().int().min(1).max(1e10),
+  taxRate: z.number().refine((n) => TAX_RATES.includes(n), `Use one of ${TAX_RATES.join(', ')}`),
+  weekdays: z.array(z.number().int().min(0).max(6)).min(1).refine(unique, 'Choose each day once'),
+  meals: z.array(z.enum(MEALS)).min(1).refine(unique, 'Choose each meal once'),
+  mealCount: z.number().int().min(1), active: z.boolean().optional(),
+};
+const zPlan = z.object(planFields);
+/** At most 50 of every meal the plan's days offer. */
+function checkCount(p) {
+  const most = 50 * p.weekdays.length * p.meals.length;
+  if (p.mealCount > most) fail(400, `These days and meals allow at most ${most} meals`);
+}
+const findPlan = async (req) => (await Plan.findOne({ _id: idParam(req), outletId: req.outletId })) || fail(404, 'Plan not found');
+
+r.get('/subscriptions/plans', counter, async (req, res) => res.json(await Plan.find({ outletId: req.outletId }).sort({ name: 1 }).lean()));
+r.post('/subscriptions/plans', manager, async (req, res) => {
+  const b = parse(zPlan, req.body);
+  checkCount(b);
+  const plan = await Plan.create({ ...b, outletId: req.outletId });
+  changed(req);
+  res.status(201).json(plan);
+});
+r.patch('/subscriptions/plans/:id', manager, async (req, res) => {
+  const b = parse(zPlan.partial(), req.body);
+  const plan = await findPlan(req);
+  Object.assign(plan, b);
+  checkCount(plan);
+  await plan.save();
+  changed(req);
+  res.json(plan);
+});
+
+/* ---- menus ---- */
+const zMenu = z.object({
+  meal: z.enum(MEALS), weekday: z.number().int().min(0).max(6).optional(), date: zDate.optional(),
+  dishes: z.array(z.object({ itemId: zId, variant: zText(60).optional(), qty: z.number().int().min(1).max(20) })).max(20),
+}).refine((m) => (m.weekday === undefined) !== (m.date === undefined), 'Choose a weekday or a date');
+
+async function checkDishes(outlet, dishes) {
+  const [items, groups] = await Promise.all([
+    Item.find({ outletId: outlet, _id: { $in: dishes.map((d) => d.itemId) } }), AddonGroup.find({ outletId: outlet }),
+  ]);
+  return dishes.map(({ itemId, variant = '', qty }) => {
+    const item = items.find((i) => String(i._id) === itemId);
+    if (!item) fail(400, 'An item is not on this outlet’s menu');
+    let line;
+    try {
+      // A plan meal picks no add-ons, so a dish that needs one is refused here.
+      line = priceLine(item, { variant, qty }, groups);
+    } catch (e) {
+      fail(400, e.message);
+    }
+    if (line.variant !== variant) fail(400, `${item.name} has no size called ${variant}`);
+    return { itemId, variant, qty };
+  });
+}
+
+r.get('/subscriptions/plans/:id/menu', manager, async (req, res) => {
+  const plan = await findPlan(req);
+  res.json(await PlanMenu.find({ planId: plan._id }, 'meal weekday date dishes').sort({ date: 1, weekday: 1, meal: -1 }).lean());
+});
+/** Sets one meal of one weekday or date. An empty list of dishes removes it. */
+r.put('/subscriptions/plans/:id/menu', manager, async (req, res) => {
+  const { meal, weekday, date, dishes } = parse(zMenu, req.body);
+  const plan = await findPlan(req);
+  const key = { outletId: req.outletId, planId: plan._id, meal, ...(date ? { date } : { weekday }) };
+  if (dishes.length) await PlanMenu.updateOne(key, { $set: { dishes: await checkDishes(req.outletId, dishes) } }, { upsert: true });
+  else await PlanMenu.deleteOne(key);
+  changed(req);
+  res.json({ ok: true });
+});
+
+/* ---- subscriptions ---- */
+const zPay = { mode: z.enum(['cash', 'upi', 'card']), ref: zText(60).optional() };
+const findSub = async (req, session = null) => (await Subscription.findOne({ _id: idParam(req), outletId: req.outletId }).session(session))
+  || fail(404, 'Subscription not found');
+
+/** Staff screens never receive the link's token or the request key with a subscription. */
+async function rows(outlet, subs, now = new Date()) {
+  const [settings, slots] = await Promise.all([
+    settingsOf(outlet), MealSlot.find({ outletId: outlet, subscriptionId: { $in: subs.map((s) => s._id) } }).lean(),
+  ]);
+  const bySub = Map.groupBy(slots, (s) => String(s.subscriptionId));
+  return subs.map((s) => {
+    const { token: _token, requestKey: _key, touchedAt: _at, ...row } = s.toObject?.() ?? s;
+    const mine = bySub.get(String(s._id)) || [];
+    const running = ['requested', 'active'].includes(s.status);
+    return {
+      ...row,
+      mealsLeft: s.mealCount - mine.filter((x) => x.status === 'made').length,
+      endDate: running ? endDate(s, mine, istDate(now), now, settings) : null,
+    };
+  });
+}
+const row = async (req, sub) => (await rows(req.outletId, [sub]))[0];
+
+r.get('/subscriptions', counter, async (req, res) => {
+  res.json(await rows(req.outletId, await Subscription.find({ outletId: req.outletId }).sort({ createdAt: -1 }).lean()));
+});
+r.post('/subscriptions', counter, async (req, res) => {
+  const b = parse(z.object({
+    planId: zId, name: zName, phone: zPhone, address: zText(300).optional(), portions: z.number().int().min(1).max(20),
+    type: z.enum(['pickup', 'delivery']), startDate: zDate, ...zPay,
+  }), req.body);
+  const { planId, mode, ref, ...details } = b;
+  if (details.type === 'delivery' && !details.address) fail(400, 'Add the delivery address');
+  const plan = await Plan.findOne({ _id: planId, outletId: req.outletId, active: true });
+  if (!plan) fail(400, 'This plan is not on sale');
+  const sub = new Subscription({ ...details, ...copyPlan(plan), outletId: req.outletId });
+  res.status(201).json(await row(req, await sell(req.outlet, sub, { mode, ref }, req.user)));
+});
+r.post('/subscriptions/:id/accept', counter, async (req, res) => {
+  const b = parse(z.object({ ...zPay, startDate: zDate.optional() }), req.body);
+  const sub = await findSub(req);
+  if (b.startDate) sub.startDate = b.startDate;
+  res.json(await row(req, await sell(req.outlet, sub, b, req.user)));
+});
+r.post('/subscriptions/:id/reject', counter, async (req, res) => {
+  const sub = await tx(async (session) => {
+    const s = await Subscription.findOneAndUpdate(
+      { _id: idParam(req), outletId: req.outletId, status: 'requested' }, { status: 'rejected', touchedAt: new Date() }, { returnDocument: 'after', session },
+    );
+    if (!s) {
+      // Says 404 for a subscription that is not here at all.
+      await findSub(req, session);
+      fail(409, 'This request has already been answered');
+    }
+    await logIn(session, req.outletId, req.user, 'Meal plan request rejected', `${s.planName} for ${s.name}`);
+    return s;
+  });
+  changed(req);
+  res.json(await row(req, sub));
+});
+r.post('/subscriptions/:id/end', manager, async (req, res) => {
+  const out = await tx(async (session) => {
+    const s = await Subscription.findOneAndUpdate(
+      { _id: idParam(req), outletId: req.outletId, status: 'active' }, { status: 'ended', touchedAt: new Date() }, { returnDocument: 'after', session },
+    );
+    if (!s) {
+      // Says 404 for a subscription that is not here at all.
+      await findSub(req, session);
+      fail(409, 'Only an active plan can be ended');
+    }
+    const made = await MealSlot.countDocuments({ subscriptionId: s._id, status: 'made' }, { session });
+    const order = await Order.findOne({ _id: s.orderId, outletId: req.outletId }).session(session);
+    const mealsLeft = s.mealCount - made;
+    // Nothing is refunded here. Staff use this figure with the usual refund on the plan's bill.
+    const share = Math.round(((order?.totals.total || 0) * mealsLeft) / s.mealCount);
+    await logIn(session, req.outletId, req.user, 'Meal plan ended', `${s.planName} for ${s.name}, ${mealsLeft} meals left`);
+    return { mealsLeft, share, orderId: s.orderId };
+  });
+  changed(req);
+  res.json(out);
+});
+
+const linkView = ({ token: t }) => ({ token: t ?? null, path: t ? `/my-plan/${t}` : null });
+r.get('/subscriptions/:id/link', counter, async (req, res) => res.json(linkView(await findSub(req))));
+r.post('/subscriptions/:id/link', manager, async (req, res) => {
+  const sub = await tx(async (session) => {
+    const s = await Subscription.findOneAndUpdate(
+      { _id: idParam(req), outletId: req.outletId }, { token: token(), touchedAt: new Date() }, { returnDocument: 'after', session },
+    );
+    if (!s) fail(404, 'Subscription not found');
+    // Whoever had the old link must not keep getting notices.
+    await PushDevice.deleteMany({ subscriptionId: s._id }, { session });
+    await logIn(session, req.outletId, req.user, 'Meal plan link replaced', `${s.planName} for ${s.name}`);
+    return s;
+  });
+  res.json(linkView(sub));
+});
+
+export default r;

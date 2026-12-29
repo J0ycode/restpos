@@ -91,7 +91,7 @@ const orderSchema = S({
   tableId: { type: Id, index: true }, tableName: String, covers: { type: Number, default: 1 },
   customerId: { type: Id, index: true }, customer: { name: String, phone: String, address: String },
   status: { type: String, enum: ['open', 'billed', 'paid', 'refunded', 'cancelled', 'nocharge'], default: 'open' },
-  noCharge: { kind: { type: String, enum: ['staff', 'guest'] }, reason: String, by: String, at: Date },
+  noCharge: { kind: { type: String, enum: ['staff', 'guest', 'plan'] }, reason: String, by: String, at: Date },
   needsAccept: { type: Boolean, default: false }, prepaid: { type: Boolean, default: false },
   stage: { type: String, enum: ['preparing', 'ready', 'dispatched', 'delivered'], default: 'preparing' }, rider: String,
   lines: [Line],

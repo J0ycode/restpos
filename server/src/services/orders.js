@@ -376,7 +376,7 @@ export const outletBySlug = (slug) => Outlet.findOne({ slug });
 export async function bestSellers(outletId) {
   const rows = await sql(`
     SELECT l->>'itemId' AS "_id" FROM "orders" o CROSS JOIN LATERAL jsonb_array_elements(o."lines") AS l
-    WHERE o."outletId" = $1 AND o."status" = ANY($2::text[]) AND o."createdAt" >= $3::timestamptz AND COALESCE(l->>'status', '') NOT IN ('void', 'requested')
+    WHERE o."outletId" = $1 AND o."status" = ANY($2::text[]) AND o."createdAt" >= $3::timestamptz AND COALESCE(l->>'status', '') NOT IN ('void', 'requested') AND l->>'itemId' IS NOT NULL
     GROUP BY 1 ORDER BY COALESCE(sum((l->>'qty')::float8), 0) DESC, 1 NULLS FIRST LIMIT 24`,
   [outletId, [...ACTIVE, 'paid', 'refunded'], new Date(Date.now() - 30 * 86400000)]);
   return rows.map((x) => x._id);

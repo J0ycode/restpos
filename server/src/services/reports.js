@@ -82,7 +82,7 @@ export const REPORTS = {
   categories: simple(
     [col('_id', 'Category'), col('qty', 'Sold', 'num'), col('total', 'Sales before discount', 'money')],
     (match) => `
-      SELECT COALESCE(c."name", 'Removed items') AS "_id", ${sum(num('l', 'qty'))} AS "qty", ${sum(lineGross)} AS "total"
+      SELECT COALESCE(c."name", CASE WHEN l->>'itemId' IS NULL THEN 'Meal plans' ELSE 'Removed items' END) AS "_id", ${sum(num('l', 'qty'))} AS "qty", ${sum(lineGross)} AS "total"
       FROM "orders" o ${each('lines', 'l')}
       LEFT JOIN "items" i ON i."_id" = l->>'itemId' LEFT JOIN "categories" c ON c."_id" = i."categoryId"
       WHERE ${match} AND ${live} GROUP BY 1 ORDER BY 3 DESC, 1`,
@@ -281,6 +281,8 @@ export async function menuPerformance(outlet, from, to) {
   const orders = Order.find({ outletId, status: { $in: SOLD }, paidAt: { $gte: dayStart(from), $lt: dayEnd(to) } }, 'lines totals taxInclusive').sort({ _id: 1 }).lean().cursor();
   for await (const o of orders) {
     for (const { line: l, amount } of lineShares(o)) {
+      // A meal plan is not a dish on the menu, so it is not judged here.
+      if (!l.itemId) continue;
       const id = `${l.itemId}:${l.variant || ''}`;
       if (!rows.has(id)) rows.set(id, { name: l.name, variant: l.variant || '', qty: 0, sales: 0, state: 'gone', unitCost: null });
       const r = rows.get(id);
