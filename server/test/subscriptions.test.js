@@ -871,6 +871,68 @@ test('a failed push changes nothing else', async (t) => {
   assert.ok(!JSON.stringify(errors.mock.calls.map((c) => c.arguments)).includes(FCM), 'a push address reached the log');
 });
 
+/** Six subscribers with a device each: one more than are told at the same time. */
+async function six(who, date) {
+  const out = [];
+  for (let i = 1; i <= 6; i++) {
+    const one = await named(`${who} ${i}`);
+    await setMenu(one.plan, date);
+    await addDevice(one.sub, `${who}${i}`);
+    out.push(one.sub);
+  }
+  return out;
+}
+const pause500 = () => new Promise((r) => setTimeout(r, 500));
+
+test('a meal skipped while notices are going out is not announced', async (t) => {
+  const date = '2031-03-31';
+  const eve = addDays(date, -1);
+  let subs = [];
+  let skipping;
+  await pushes(t, async () => {
+    skipping ??= (async () => {
+      await new Promise((r) => setTimeout(r, 200));
+      for (const sub of subs) {
+        if (!(await noticesOf(sub)).length) await S.skip(sub, { date, meal: 'lunch' }, 'customer', when(eve, '17:00'));
+      }
+    })();
+    await Promise.all([skipping, pause500()]);
+  });
+  subs = await six('Midrun', date);
+  await S.sendNotices(when(eve, '17:00'));
+  let quiet = 0;
+  for (const sub of subs) {
+    const [slot] = await slotsOf(sub);
+    const [notice] = await noticesOf(sub);
+    if (slot && !notice) quiet++;
+    if (slot && notice) assert.ok(notice.createdAt <= slot.createdAt, `${sub.name} was told about a skipped lunch`);
+  }
+  assert.ok(quiet, 'nobody skipped before their notice');
+});
+
+test('a run that passes the cutoff stops', async (t) => {
+  const date = '2031-04-14';
+  const eve = addDays(date, -1);
+  const real = Date.now.bind(Date);
+  let passed = 0;
+  t.mock.method(Date, 'now', () => real() + passed);
+  await pushes(t, async () => {
+    passed = 120000;
+    await pause500();
+  });
+  const subs = await six('Cutoff', date);
+  await S.sendNotices(when(eve, '19:59'));
+  const told = (await Promise.all(subs.map(noticesOf))).filter((n) => n.length).length;
+  assert.ok(told >= 1 && told < 6, `${told} were told`);
+});
+
+test('a push that never settles is given up', { timeout: 5000 }, async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const Push = await import('../src/services/push.js');
+  Push.setTransport(() => new Promise(() => {}), 50);
+  assert.equal(await Push.sendPush({ endpoint: `${FCM}stuck` }, {}), 'failed');
+});
+
 test("push addresses must belong to a browser's push service", async () => {
   const Push = await import('../src/services/push.js');
   const { sub } = await named('Addresses');

@@ -463,35 +463,49 @@ function clock(time) {
 }
 
 /** The notice about one date, or null when no meal with a menu is coming then. */
-async function noticeText(sub, slots, date, today, now, settings) {
+async function noticeText(sub, slots, date, now, settings, session) {
   const parts = [];
-  for (const { meal } of upcoming(sub, slots, today, now, settings).filter((x) => x.date === date)) {
-    const menu = await menuFor(sub.planId, date, meal);
+  for (const { meal } of upcoming(sub, slots, istDate(now), now, settings).filter((x) => x.date === date)) {
+    const menu = await menuFor(sub.planId, date, meal, session);
     if (!menu) continue;
-    const items = await Item.find({ outletId: sub.outletId, _id: { $in: menu.map((d) => d.itemId) } }, 'name variants').lean();
+    const items = await Item.find({ outletId: sub.outletId, _id: { $in: menu.map((d) => d.itemId) } }, 'name variants').session(session).lean();
     const dishes = namedDishes(menu, items).map((d) => (d.variant ? `${d.name} (${d.variant})` : d.name));
     if (dishes.length) parts.push(`${meal === 'lunch' ? 'Lunch' : 'Dinner'}: ${dishes.join(', ')}.`);
   }
   return parts.length ? `Tomorrow: ${parts.join(' ')} Cancel before ${clock(settings.cutoff)}.` : null;
 }
 
-/** Saves one subscription's notice, then sends it to each of its devices. */
-async function notify(outlet, sub, slots, date, now, settings) {
-  const text = await noticeText(sub, slots, date, istDate(now), now, settings);
-  if (!text) return;
+/** Saves one subscription's notice, then sends it to each of its devices. clock gives the time of this moment. */
+async function notify(outlet, id, date, clock, settings) {
+  let found;
   try {
-    // Saved first: of two runs at the same moment, only the one that saves it sends it.
-    await MealNotice.create({ outletId: outlet._id, subscriptionId: sub._id, date, text });
+    found = await tx(async (session) => {
+      const now = clock();
+      if (!isOpen(settings, date, now)) return null;
+      // Read now, not when the run began, and written first so a change made at this moment clashes with it.
+      const sub = await Subscription.findOneAndUpdate(
+        { _id: id, outletId: outlet._id, status: 'active' }, { touchedAt: now }, { returnDocument: 'after', session },
+      );
+      if (!sub) return null;
+      const slots = await MealSlot.find({ subscriptionId: id }).session(session).lean();
+      const text = await noticeText(sub, slots, date, now, settings, session);
+      if (!text) return null;
+      // Saved before sending: of two runs at the same moment, only the one that saves it sends it.
+      await MealNotice.create([{ outletId: outlet._id, subscriptionId: id, date, text }], { session });
+      return { text, token: sub.token, devices: await PushDevice.find({ subscriptionId: id }).session(session).lean() };
+    });
   } catch (e) {
     if (isDuplicate(e)) return;
     throw e;
   }
+  if (!found) return;
   publish(outlet._id, 'data', { path: '/subscriptions' });
+  const { text, token: link, devices } = found;
+  const now = clock();
   // A restored subscription has no link to open until staff make a new one.
-  if (!pushReady() || !sub.token) return;
-  const devices = await PushDevice.find({ subscriptionId: sub._id }).lean();
-  const payload = { title: outlet.name, body: text, url: `/my-plan/${sub.token}` };
-  const ttl = Math.max(0, Math.round((timeOn(istDate(now), settings.cutoff) - now) / 1000));
+  if (!pushReady() || !link || !isOpen(settings, date, now)) return;
+  const payload = { title: outlet.name, body: text, url: `/my-plan/${link}` };
+  const ttl = Math.round((timeOn(istDate(now), settings.cutoff) - now) / 1000);
   await Promise.all(devices.map(async (device) => {
     if (await sendPush(device, payload, ttl) === 'gone') await PushDevice.deleteOne({ _id: device._id });
   }));
@@ -502,9 +516,12 @@ async function notify(outlet, sub, slots, date, now, settings) {
  * One failure is logged and does not stop the others.
  */
 export async function sendNotices(now = new Date()) {
+  // A long run must see the cutoff pass, so the time it has taken is added to now.
+  const began = Date.now();
+  const clock = () => new Date(now.getTime() + Date.now() - began);
   const today = istDate(now);
   const date = addDays(today, 1);
-  const subs = await Subscription.find({ status: 'active' }).lean();
+  const subs = await Subscription.find({ status: 'active' }, 'outletId').lean();
   for (const [outletId, mine] of Map.groupBy(subs, (s) => String(s.outletId))) {
     try {
       const settings = await settingsOf(outletId);
@@ -512,15 +529,12 @@ export async function sendNotices(now = new Date()) {
       const done = new Set((await MealNotice.find({ outletId, date }, 'subscriptionId').lean()).map((n) => String(n.subscriptionId)));
       const left = mine.filter((s) => !done.has(String(s._id)));
       if (!left.length) continue;
-      const [outlet, slots] = await Promise.all([
-        Outlet.findById(outletId), MealSlot.find({ outletId, subscriptionId: { $in: left.map((s) => s._id) } }).lean(),
-      ]);
-      const bySub = Map.groupBy(slots, (s) => String(s.subscriptionId));
+      const outlet = await Outlet.findById(outletId);
       // A few at a time, so one slow push service does not hold up everyone else.
       await Promise.all(Array.from({ length: AT_ONCE }, async () => {
         for (let sub = left.shift(); sub; sub = left.shift()) {
           try {
-            await notify(outlet, sub, bySub.get(String(sub._id)) || [], date, now, settings);
+            await notify(outlet, sub._id, date, clock, settings);
           } catch (e) {
             console.error(`Notice of meal plan ${sub._id}, ${date}:`, e.message);
           }

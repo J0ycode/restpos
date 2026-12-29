@@ -26,21 +26,30 @@ let transport = (device, payload, ttl) => sendNotification(
     timeout: TIMEOUT, TTL: ttl,
   },
 );
-/** For tests. */
-export function setTransport(fn) {
+let deadline = TIMEOUT;
+/** For tests, which may also shorten the deadline. */
+export function setTransport(fn, ms = TIMEOUT) {
   transport = fn;
+  deadline = ms;
 }
 
 /** Sends one notification, which the push service keeps for ttl seconds if the device is off. Never throws. */
 export async function sendPush(device, payload, ttl = 3600) {
   if (!knownPushHost(device.endpoint)) return 'failed';
+  let timer;
   try {
-    await transport(device, payload, ttl);
+    // web-push's own timeout only watches for silence, so a reply cut off or trickling in would never end.
+    await Promise.race([
+      transport(device, payload, ttl),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('No answer in time')), deadline); }),
+    ]);
     return 'sent';
   } catch (e) {
     if (e.statusCode === 404 || e.statusCode === 410) return 'gone';
     // Only the host is logged, because the rest of the address is a secret.
     console.error(`Push to ${new URL(device.endpoint).hostname} failed:`, e.statusCode || e.code || e.message);
     return 'failed';
+  } finally {
+    clearTimeout(timer);
   }
 }

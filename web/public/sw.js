@@ -10,13 +10,15 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('push', (e) => {
   const data = e.data?.json() ?? {};
   e.waitUntil(self.registration.showNotification(data.title || 'Tablekart', {
-    body: data.body, icon: '/icon-192.png', tag: 'meal-plan', data: { url: data.url },
+    body: data.body, icon: '/icon-192.png', // One tag for each plan, so two plans on one phone do not hide each other.
+    tag: data.url, data: { url: data.url },
   }));
 });
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  // Only the path is used, so a notice can never open another site.
-  const { pathname } = new URL(e.notification.data?.url || '/', location.origin);
+  // Only a meal plan page of this site may be opened.
+  const { origin, pathname } = new URL(e.notification.data?.url || '/', location.origin);
+  if (origin !== location.origin || !pathname.startsWith('/my-plan/')) return;
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((open) => {
     const page = open.find((c) => new URL(c.url).pathname === pathname);
     return page ? page.focus() : self.clients.openWindow(pathname);
