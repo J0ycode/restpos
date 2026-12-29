@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { init } from '../src/db.js';
+import { addDays } from '../src/services/meal-dates.js';
 import { startTestDb } from './db.js';
 
 const PASSWORD = 'test-password-123';
@@ -19,12 +20,15 @@ const ok = async (...a) => {
   return r.body;
 };
 const item = (code) => String(items.find((i) => i.code === code)._id);
+/** A date some days from now. From two days ahead the cutoff has never passed. */
+const later = (days = 2) => new Date(Date.parse(lib.istDate()) + days * 86400000).toISOString().slice(0, 10);
+const startsOn = (sub, startDate) => S.Subscription.updateOne({ _id: sub._id }, { startDate });
 
 const planBody = (more) => ({
   name: `Plan ${++planNo}`, period: 'weekly', price: 150000, taxRate: 5, weekdays: [1, 2, 3, 4, 5, 6], meals: ['lunch'], mealCount: 6, ...more,
 });
 const newPlan = (more) => ok('manager', 'POST', '/subscriptions/plans', planBody(more));
-const buy = (plan, more) => ({ planId: plan._id, name: 'Asha', phone: '9822200001', portions: 2, type: 'pickup', startDate: lib.istDate(), mode: 'cash', ...more });
+const buy = (plan, more) => ({ planId: plan._id, name: 'Asha', phone: '9822200001', portions: 2, type: 'pickup', startDate: later(), mode: 'cash', ...more });
 const sold = async (more, planMore) => {
   const plan = await newPlan(planMore);
   const sub = await ok('cashier', 'POST', '/subscriptions', buy(plan, more));
@@ -32,7 +36,7 @@ const sold = async (more, planMore) => {
 };
 /** A plan request waiting for staff, as the public page will save it. */
 const asked = async (plan) => S.Subscription.create({
-  outletId: main._id, ...S.copyPlan(plan), name: 'Ravi', phone: '9822200002', portions: 1, type: 'pickup', startDate: lib.istDate(), status: 'requested', token: lib.token(), requestKey: lib.token(),
+  outletId: main._id, ...S.copyPlan(plan), name: 'Ravi', phone: '9822200002', portions: 1, type: 'pickup', startDate: later(), status: 'requested', token: lib.token(), requestKey: lib.token(),
 });
 
 before(async () => {
@@ -312,7 +316,8 @@ test('nothing before 9 AM, catch-up at 2 PM, nothing from 3 PM', async () => {
 
 test('a plan sold after a meal time has not missed it', async () => {
   const past = lib.istDate(new Date(Date.now() - 2 * 86400000));
-  const { plan, order } = await sold({ startDate: past }, { weekdays: [0, 1, 2, 3, 4, 5, 6] });
+  const { plan, sub, order } = await sold(undefined, { weekdays: [0, 1, 2, 3, 4, 5, 6] });
+  await startsOn(sub, past);
   assert.deepEqual(warned(await S.dayView(main._id, past, when(lib.istDate(), '10:00')), plan), []);
   await M.Order.updateOne({ _id: order._id }, { paidAt: when(past, '08:00') });
   assert.deepEqual(warned(await S.dayView(main._id, past, when(lib.istDate(), '10:00')), plan), ['missed']);
@@ -380,6 +385,7 @@ test('a sold-out dish is still cooked', async () => {
 test('plan meals are not giveaways', async () => {
   const date = lib.istDate();
   const { plan, sub } = await sold(undefined, { weekdays: [0, 1, 2, 3, 4, 5, 6] });
+  await startsOn(sub, date);
   await setMenu(plan, date);
   const read = async () => {
     const { day } = await ok('manager', 'GET', `/insights/day-close?date=${date}`);
@@ -423,4 +429,340 @@ test('cancelling a made meal gives it back', async () => {
   assert.ok(day.ending.some((e) => e.planName === plan.name && e.mealsLeft === 1));
   await S.createDueMeals(when(date, '10:00'));
   assert.equal((await slotsOf(sub)).length, 1);
+});
+
+/* ---- what the customer can do ---- */
+const EVERY_DAY = { weekdays: [0, 1, 2, 3, 4, 5, 6] };
+const STAFF = { name: 'Meera' };
+const store = () => `/public/store/${main.slug}/plans`;
+const pub = (method, path, body) => call('guest', method, path, body);
+const ask = (plan, more) => pub('POST', `${store()}/${plan._id}/request`, {
+  name: 'Kiran', phone: '9822200009', portions: 1, type: 'pickup', startDate: later(), key: crypto.randomUUID(), ...more,
+});
+const tokenOf = async (sub) => (await S.Subscription.findById(sub._id)).token;
+const mineOf = async (sub) => `/public/plan/${await tokenOf(sub)}`;
+const live = async (sub) => S.Subscription.findById(sub._id);
+const outletNow = () => M.Outlet.findById(main._id);
+const extraOf = (sub, date, more) => S.askExtra(sub, { date, meal: 'lunch', itemId: item('RC01'), variant: '', qty: 1, ...more }, when(addDays(date, -2)));
+const answer = async (extra, accepted, date) => S.answerExtra(await outletNow(), extra._id, accepted, STAFF, when(addDays(date, -2)));
+const extraNow = (extra) => S.MealExtra.findById(extra._id);
+const openOrders = (name) => M.Order.find({ outletId: main._id, status: 'open', 'customer.name': name });
+/** A subscriber with a name of their own, so their orders can be found. */
+const named = async (name, more, planMore) => {
+  const out = await sold({ name, phone: `98333${String(++planNo).padStart(5, '0')}`, ...more }, { ...EVERY_DAY, ...planMore });
+  return { ...out, sub: await live(out.sub) };
+};
+
+test('a request cooks and bills nothing until accepted', async () => {
+  await ok('manager', 'PATCH', '/subscriptions/settings', { cutoff: '20:00' });
+  await M.Outlet.updateOne({ _id: main._id }, { webOrdering: true });
+  const date = later(3);
+  const plan = await newPlan(EVERY_DAY);
+  await setMenu(plan, date);
+  const heard = new AbortController();
+  const events = await fetch(`${base}/events?outlet=${main._id}`, { headers: { cookie: jars.cashier }, signal: heard.signal });
+  const reader = events.body.getReader();
+  const r = await ask(plan);
+  assert.equal(r.status, 201);
+  assert.deepEqual(Object.keys(r.body), ['token']);
+  let seen = '';
+  while (!seen.includes('"kind":"call"')) seen += new TextDecoder().decode((await reader.read()).value);
+  heard.abort();
+  assert.ok(seen.includes('Kiran'), seen);
+  const sub = await S.Subscription.findOne({ token: r.body.token });
+  assert.equal(sub.status, 'requested');
+  await S.createDueMeals(when(date));
+  assert.equal(await M.Order.countDocuments({ 'customer.name': 'Kiran' }), 0);
+  assert.equal((await ok('guest', 'GET', `/public/plan/${r.body.token}`)).status, 'requested');
+  assert.equal((await pub('POST', `/public/plan/${r.body.token}/skip`, { date, meal: 'lunch' })).status, 409);
+  await ok('cashier', 'POST', `/subscriptions/${sub._id}/accept`, { mode: 'cash' });
+  assert.equal((await call('cashier', 'POST', `/subscriptions/${sub._id}/accept`, { mode: 'cash' })).status, 409);
+  const bills = await M.Order.find({ 'lines.name': plan.name });
+  assert.equal(bills.length, 1);
+  assert.equal(bills[0].status, 'paid');
+});
+
+test('the same request twice is one subscription', async () => {
+  const plan = await newPlan(EVERY_DAY);
+  const body = { key: crypto.randomUUID(), phone: '9844400001' };
+  const both = await Promise.all([ask(plan, body), ask(plan, body)]);
+  assert.deepEqual(both.map((r) => r.status), [201, 201]);
+  assert.equal(both[0].body.token, both[1].body.token);
+  assert.equal(await S.Subscription.countDocuments({ planId: plan._id }), 1);
+  // A key that comes back with other details is not the same request.
+  assert.equal((await ask(plan, { ...body, phone: '9844400002' })).status, 409);
+
+  const counter = buy(plan, { key: crypto.randomUUID(), phone: '9844400003' });
+  const sales = await Promise.all([0, 1].map(() => call('cashier', 'POST', '/subscriptions', counter)));
+  assert.deepEqual(sales.map((r) => r.status), [201, 201]);
+  assert.equal(sales[0].body._id, sales[1].body._id);
+  assert.ok(sales.every((r) => !('requestKey' in r.body)));
+  assert.equal((await ok('cashier', 'POST', '/subscriptions', counter))._id, sales[0].body._id);
+  assert.equal(await M.Order.countDocuments({ 'lines.name': plan.name }), 1);
+  assert.equal((await call('cashier', 'POST', '/subscriptions', { ...counter, phone: '9844400004' })).status, 409);
+  assert.equal((await call('cashier', 'POST', '/subscriptions', { ...counter, planId: (await newPlan())._id })).status, 409);
+
+  const download = await (await fetch(`${base}/backup`, { headers: { cookie: jars.owner, 'x-outlet': String(main._id) } })).text();
+  assert.ok(download.includes(counter.phone));
+  assert.ok(!download.includes('requestKey') && !download.includes(counter.key) && !download.includes(body.key));
+});
+
+test("a request with a known phone number shows none of that customer's plans", async () => {
+  const theirs = await named('Old Customer', { phone: '9855500001', type: 'delivery', address: '4 Secret Road' });
+  const plan = await newPlan(EVERY_DAY);
+  assert.equal((await ask(plan, { type: 'delivery', phone: '9855500001' })).status, 400);
+  const r = await ask(plan, { type: 'delivery', phone: '9855500001', address: '9 Hidden Lane' });
+  assert.deepEqual(Object.keys(r.body), ['token']);
+  const view = await ok('guest', 'GET', `/public/plan/${r.body.token}`);
+  const text = JSON.stringify(view);
+  for (const secret of ['9855500001', '9 Hidden Lane', '4 Secret Road', 'Old Customer', theirs.plan.name, r.body.token]) assert.ok(!text.includes(secret), secret);
+  assert.equal(view.name, 'Kiran');
+});
+
+test("accepting after the start date's cutoff needs a later date", async () => {
+  const plan = await newPlan(EVERY_DAY);
+  const waiting = await asked(plan);
+  await startsOn(waiting, lib.istDate());
+  const url = `/subscriptions/${waiting._id}/accept`;
+  assert.equal((await call('cashier', 'POST', url, { mode: 'cash' })).status, 409);
+  assert.equal((await live(waiting)).status, 'requested');
+  assert.equal((await ok('cashier', 'POST', url, { mode: 'cash', startDate: later() })).startDate, later());
+  assert.equal((await call('cashier', 'POST', '/subscriptions', buy(plan, { startDate: lib.istDate() }))).status, 409);
+  assert.equal((await ask(plan, { startDate: lib.istDate() })).status, 409);
+  assert.equal(await M.Order.countDocuments({ 'lines.name': plan.name }), 1);
+});
+
+test('skip and undo stop at the cutoff', async () => {
+  const { sub } = await named('Cutoff');
+  const slot = { date: '2030-04-08', meal: 'lunch' };
+  const early = when('2030-04-07', '19:59');
+  const late = when('2030-04-07', '20:00');
+  await S.skip(sub, slot, 'customer', early);
+  assert.deepEqual((await slotsOf(sub)).map((s) => [s.date, s.status, s.by]), [['2030-04-08', 'skipped', 'customer']]);
+  await assert.rejects(S.unskip(sub, slot, 'customer', late), { status: 409 });
+  await S.unskip(sub, slot, 'customer', early);
+  assert.equal((await slotsOf(sub)).length, 0);
+  await assert.rejects(S.skip(sub, slot, 'customer', late), { status: 409 });
+  assert.equal((await slotsOf(sub)).length, 0);
+  // Staff have until the orders are created.
+  await assert.rejects(S.skip(sub, slot, STAFF.name, when(slot.date, '09:00')), { status: 409 });
+  await S.skip(sub, slot, STAFF.name, when(slot.date, '08:59'));
+  await assert.rejects(S.unskip(sub, slot, 'customer', late), { status: 409 });
+  await S.unskip(sub, slot, 'customer', early);
+  assert.equal((await slotsOf(sub)).length, 0);
+});
+
+test('a skipped meal is not made and the end date moves', async () => {
+  const date = later(3);
+  const { plan, sub } = await named('Skipper', undefined, { mealCount: 3 });
+  await setMenu(plan, date);
+  const mine = await mineOf(sub);
+  const read = () => ok('guest', 'GET', mine);
+  assert.equal((await read()).endDate, later(4));
+  await ok('guest', 'POST', `${mine}/skip`, { date, meal: 'lunch' });
+  const view = await read();
+  assert.equal(view.endDate, later(5));
+  const day = view.days.find((d) => d.date === date);
+  assert.deepEqual([day.state, day.open], ['skipped', true]);
+  assert.equal(day.dishes[0].qty, 2);
+  assert.ok(view.days.some((d) => d.date === later(5) && d.state === 'due'));
+  await S.createDueMeals(when(date));
+  assert.equal(await M.Order.countDocuments({ 'noCharge.reason': plan.name }), 0);
+  assert.equal((await read()).mealsLeft, 3);
+  await ok('guest', 'POST', `${mine}/unskip`, { date, meal: 'lunch' });
+  assert.equal((await read()).endDate, later(4));
+  // Staff use their own routes.
+  assert.equal((await ok('cashier', 'POST', `/subscriptions/${sub._id}/skip`, { date, meal: 'lunch' })).endDate, later(5));
+  assert.equal((await ok('cashier', 'POST', `/subscriptions/${sub._id}/unskip`, { date, meal: 'lunch' })).endDate, later(4));
+  // A meal that had an order stays cancelled.
+  await S.createDueMeals(when(date));
+  const [slot] = await slotsOf(sub);
+  await ok('manager', 'POST', `/subscriptions/slots/${slot._id}/cancel`);
+  assert.equal((await pub('POST', `${mine}/unskip`, { date, meal: 'lunch' })).status, 409);
+  assert.equal((await call('cashier', 'POST', `/subscriptions/${sub._id}/unskip`, { date, meal: 'lunch' })).status, 409);
+  assert.equal((await read()).days.find((d) => d.date === date).open, false);
+});
+
+test('a pause skips what it still can', async () => {
+  const { sub } = await named('Pauser');
+  const now = when('2030-05-01', '20:30');
+  const out = await S.pause(sub, { from: '2030-05-02', to: '2030-05-04' }, now);
+  assert.deepEqual(out, { skipped: [{ date: '2030-05-03', meal: 'lunch' }, { date: '2030-05-04', meal: 'lunch' }], late: [{ date: '2030-05-02', meal: 'lunch' }] });
+  assert.deepEqual((await slotsOf(sub)).map((s) => s.date).sort(), ['2030-05-03', '2030-05-04']);
+  await assert.rejects(S.pause(sub, { from: '2030-05-02', to: addDays('2030-05-01', 61) }, now), { status: 400 });
+  await assert.rejects(S.pause(sub, { from: '2030-05-04', to: '2030-05-02' }, now), { status: 400 });
+  const mine = await mineOf(sub);
+  assert.equal((await pub('POST', `${mine}/pause`, { from: later(), to: later(61) })).status, 400);
+  assert.equal((await ok('guest', 'POST', `${mine}/pause`, { from: later(), to: later(3) })).skipped.length, 2);
+});
+
+test('an accepted extra is charged at the price shown', async () => {
+  const date = '2030-06-03';
+  await M.Outlet.updateOne({ _id: main._id }, { packagingFee: 2000, deliveryFee: 4000 });
+  const { plan, sub } = await named('Extra Buyer', { type: 'delivery', address: '1 Lake View' });
+  await setMenu(plan, date);
+  const rc = (await ok('guest', 'GET', await mineOf(sub))).items.find((i) => i._id === item('RC01'));
+  const asking = await extraOf(sub, date, { qty: 2 });
+  assert.equal(asking.unitPrice, rc.price);
+  const { price } = await M.Item.findById(item('RC01'));
+  await M.Item.updateOne({ _id: item('RC01') }, { price: price + 5000 });
+  await answer(asking, true, date);
+  await assert.rejects(answer(asking, false, date), { status: 409 });
+  await Promise.all([S.createDueMeals(when(date)), S.createDueMeals(when(date))]);
+  await S.createDueMeals(when(date, '10:00'));
+  await M.Item.updateOne({ _id: item('RC01') }, { price });
+  const orders = await openOrders('Extra Buyer');
+  assert.equal(orders.length, 1);
+  const [order] = orders;
+  assert.equal(order.channel, 'web');
+  assert.equal(order.type, 'delivery');
+  assert.deepEqual([order.packaging, order.delivery, order.payments.length], [0, 0, 0]);
+  assert.deepEqual([order.lines[0].qty, order.lines[0].unitPrice], [2, rc.price]);
+  assert.ok(order.lines[0].kotNo);
+  assert.equal(String((await extraNow(asking)).orderId), String(order._id));
+  // Cancelling the plan's meal leaves the extra order alone.
+  const [slot] = await slotsOf(sub);
+  await ok('manager', 'POST', `/subscriptions/slots/${slot._id}/cancel`);
+  assert.equal((await M.Order.findById(order._id)).status, 'open');
+  assert.equal((await extraNow(asking)).status, 'accepted');
+});
+
+test('an unanswered extra expires', async () => {
+  const date = '2030-06-10';
+  const { plan, sub } = await named('Silent');
+  await setMenu(plan, date);
+  const asking = await extraOf(sub, date);
+  await assert.rejects(S.answerExtra(await outletNow(), asking._id, true, STAFF, when(date, '09:00')), { status: 409 });
+  await S.createDueMeals(when(date));
+  assert.equal((await extraNow(asking)).status, 'expired');
+  assert.equal((await slotsOf(sub)).length, 1);
+  assert.equal((await openOrders('Silent')).length, 0);
+});
+
+test('skipping cancels its extras', async () => {
+  const date = '2030-06-17';
+  const { sub } = await named('Changer');
+  const waiting = await extraOf(sub, date);
+  const agreed = await extraOf(sub, date);
+  await answer(agreed, true, date);
+  await S.skip(sub, { date, meal: 'lunch' }, 'customer', when(addDays(date, -2)));
+  assert.deepEqual([(await extraNow(waiting)).status, (await extraNow(agreed)).status], ['cancelled', 'cancelled']);
+  await assert.rejects(extraOf(sub, date), { status: 409 });
+  // Ending the plan does the same.
+  const other = await extraOf(sub, '2030-06-18');
+  await ok('manager', 'POST', `/subscriptions/${sub._id}/end`);
+  assert.equal((await extraNow(other)).status, 'cancelled');
+});
+
+test('extras left over, deleted dishes and finished plans', async () => {
+  const date = '2030-06-24';
+  // The meal was made, and the run stopped before the extra order.
+  const halted = await named('Halted');
+  const left = await extraOf(halted.sub, date);
+  await answer(left, true, date);
+  await S.MealSlot.create({ outletId: main._id, subscriptionId: halted.sub._id, date, meal: 'lunch', status: 'made', by: 'Meal plan' });
+  await stop(halted.sub);
+  // The plan finishes with this meal.
+  const last = await named('Last Meal', undefined, { mealCount: 1 });
+  await startsOn(last.sub, date);
+  await setMenu(last.plan, date);
+  await answer(await extraOf(await live(last.sub), date), true, date);
+  const gone = await named('Gone Dish');
+  await setMenu(gone.plan, date);
+  const temp = await M.Item.create({ outletId: main._id, categoryId: items.find((i) => i.code === 'RC01').categoryId, code: 'TMP1', name: 'Short lived', price: 9900, online: true });
+  const lost = await extraOf(gone.sub, date, { itemId: String(temp._id) });
+  await answer(lost, true, date);
+  await M.Item.deleteOne({ _id: temp._id });
+  await Promise.all([S.createDueMeals(when(date)), S.createDueMeals(when(date))]);
+  assert.equal((await openOrders('Halted')).length, 1);
+  assert.equal((await openOrders('Last Meal')).length, 1);
+  assert.equal(await statusOf(last.sub), 'finished');
+  assert.equal((await extraNow(lost)).status, 'expired');
+  assert.equal((await openOrders('Gone Dish')).length, 0);
+  assert.equal((await slotsOf(gone.sub))[0].status, 'made');
+});
+
+test('an item with add-ons, or one not online, cannot be asked for', async () => {
+  const { sub } = await named('Picky');
+  const mine = await mineOf(sub);
+  const date = later(3);
+  const post = async (b) => (await pub('POST', `${mine}/extras`, { date, meal: 'lunch', itemId: item('RC01'), qty: 1, ...b })).status;
+  assert.equal(await post({ itemId: item('MN02') }), 400);
+  await M.Item.updateOne({ _id: item('RC01') }, { online: false });
+  assert.equal(await post(), 400);
+  assert.ok(!(await ok('guest', 'GET', mine)).items.some((i) => [item('RC01'), item('MN02')].includes(i._id)));
+  await M.Item.updateOne({ _id: item('RC01') }, { online: true });
+  assert.equal(await post({ variant: 'Half' }), 400);
+  assert.equal(await post({ qty: 0 }), 400);
+  assert.equal(await post({ qty: 21 }), 400);
+  for (let i = 0; i < 10; i++) assert.equal(await post({ qty: 20 }), 201);
+  assert.equal(await post(), 409);
+});
+
+test('links open only their own subscription', async () => {
+  const a = await named('First Link');
+  const b = await named('Second Link');
+  const date = later(3);
+  const mineA = await mineOf(a.sub);
+  const mineB = await mineOf(b.sub);
+  const made = await pub('POST', `${mineA}/extras`, { date, meal: 'lunch', itemId: item('RC01'), qty: 1 });
+  assert.equal(made.status, 201);
+  assert.equal((await pub('POST', `${mineB}/extras/${made.body._id}/cancel`)).status, 404);
+  assert.equal((await ok('guest', 'GET', mineB)).extras.length, 0);
+  assert.equal((await ok('guest', 'GET', mineA)).extras.length, 1);
+  await ok('guest', 'POST', `${mineA}/extras/${made.body._id}/cancel`);
+  assert.equal((await ok('guest', 'GET', mineA)).extras[0].status, 'cancelled');
+  // Staff answer extras on their own routes.
+  const next = await ok('guest', 'POST', `${mineA}/extras`, { date, meal: 'lunch', itemId: item('RC01'), qty: 1 });
+  assert.equal((await ok('cashier', 'POST', `/subscriptions/extras/${next._id}/accept`)).status, 'accepted');
+  const third = await ok('guest', 'POST', `${mineA}/extras`, { date, meal: 'lunch', itemId: item('RC01'), qty: 1 });
+  assert.equal((await ok('cashier', 'POST', `/subscriptions/extras/${third._id}/reject`)).status, 'rejected');
+  for (const role of ['captain', 'kitchen']) {
+    for (const path of [`/subscriptions/${a.sub._id}/skip`, `/subscriptions/${a.sub._id}/unskip`, `/subscriptions/extras/${third._id}/accept`, `/subscriptions/extras/${third._id}/reject`]) {
+      assert.equal((await call(role, 'POST', path, {})).status, 403, `${role} ${path}`);
+    }
+  }
+  const fake = `/public/plan/${lib.token()}`;
+  assert.equal((await pub('GET', fake)).status, 404);
+  assert.equal((await pub('POST', `${fake}/skip`, { date, meal: 'lunch' })).status, 404);
+  await ok('manager', 'POST', `/subscriptions/${a.sub._id}/link`);
+  assert.equal((await pub('GET', mineA)).status, 404);
+  assert.equal((await pub('POST', `${mineA}/skip`, { date, meal: 'lunch' })).status, 404);
+  assert.equal((await pub('GET', await mineOf(a.sub))).status, 200);
+  // A plan that is over still opens, and cannot be changed.
+  await stop(b.sub);
+  const over = await ok('guest', 'GET', mineB);
+  assert.equal(over.status, 'ended');
+  assert.ok(!over.days.some((d) => d.open || d.state === 'due'));
+  assert.equal((await pub('POST', `${mineB}/skip`, { date, meal: 'lunch' })).status, 409);
+});
+
+test('the plan page lists plans on sale with their weekly menu', async () => {
+  const plan = await newPlan();
+  const off = await newPlan({ active: false });
+  await ok('manager', 'PUT', `/subscriptions/plans/${plan._id}/menu`, { meal: 'lunch', weekday: 1, dishes: rice(2) });
+  await setMenu(plan, '2030-07-01');
+  const page = await ok('guest', 'GET', store());
+  const shown = page.plans.find((p) => p._id === plan._id);
+  assert.deepEqual(shown.menu, [{ weekday: 1, meal: 'lunch', dishes: [{ name: items.find((i) => i.code === 'RC01').name, variant: '', qty: 2 }] }]);
+  assert.ok(!page.plans.some((p) => p._id === off._id));
+  assert.equal((await ask(off)).status, 404);
+  await M.Outlet.updateOne({ _id: main._id }, { webOrdering: false });
+  assert.equal((await pub('GET', store())).status, 404);
+  assert.equal((await ask(plan)).status, 404);
+  await M.Outlet.updateOne({ _id: main._id }, { webOrdering: true });
+});
+
+// Last, because it uses up this network's requests.
+test('requests and changes are rate limited', async () => {
+  const { sub } = await named('Busy');
+  const { sub: calm } = await named('Calm');
+  const hit = async (mine) => (await pub('POST', `${mine}/unskip`, { date: later(3), meal: 'lunch' })).status;
+  const mine = await mineOf(sub);
+  for (let i = 0; i < 60; i++) assert.equal(await hit(mine), 200);
+  assert.equal(await hit(mine), 429);
+  assert.equal(await hit(await mineOf(calm)), 200);
+  const statuses = [];
+  for (let i = 0; i < 11; i++) statuses.push((await pub('POST', `${store()}/${calm.planId}/request`, {})).status);
+  assert.equal(statuses.at(-1), 429);
 });

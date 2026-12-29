@@ -1,8 +1,9 @@
-import { model, Schema } from '../db.js';
+import { channelKey, priceLine } from '../../../shared/billing.js';
+import { isDuplicate, model, Schema } from '../db.js';
 import { fail, HttpError, istDate, publish, token, tx } from '../lib.js';
 import { Item, Order, Outlet } from '../models.js';
-import { isDue, MEALS, upcoming, weekdayOf, windowOf } from './meal-dates.js';
-import { buildLines, cancelOrder, closeFree, logIn, newOrder, orderChanged, recalc, settle } from './orders.js';
+import { addDays, endDate, isDue, isOpen, MEALS, upcoming, weekdayOf, windowOf } from './meal-dates.js';
+import { buildLines, cancelOrder, closeFree, fireKot, logIn, newOrder, orderChanged, recalc, settle } from './orders.js';
 
 const Id = Schema.Types.ObjectId;
 const outletId = { type: Id, ref: 'Outlet', required: true, index: true };
@@ -84,12 +85,38 @@ export async function menuFor(planId, date, meal, session = null) {
   return menu?.dishes ?? null;
 }
 
+export function checkStart(settings, startDate, now = new Date()) {
+  if (!isOpen(settings, startDate, now)) fail(409, 'It is too late to start on that date. Choose a later one.');
+}
+
+/** The subscription already saved for this request key. The key sent again with other details is refused. */
+export async function sameRequest(outletId, key, planId, phone) {
+  const sub = key && await Subscription.findOne({ outletId, requestKey: key });
+  if (!sub) return null;
+  const digits = (p) => p.replace(/\s/g, '');
+  if (String(sub.planId) !== planId || digits(sub.phone) !== digits(phone)) fail(409, 'This request was already sent with other details');
+  return sub;
+}
+
+/** Saves a new subscription once, also when the same request arrives twice at the same moment. */
+export async function oncePerKey(outletId, key, planId, phone, save) {
+  const before = await sameRequest(outletId, key, planId, phone);
+  if (before) return before;
+  try {
+    return await save();
+  } catch (e) {
+    if (!isDuplicate(e, 'requestKey')) throw e;
+    return sameRequest(outletId, key, planId, phone);
+  }
+}
+
 /**
  * Takes payment for a plan and makes its subscription active, all in one transaction.
  * sub is a new one that is not saved yet, or one the customer requested.
  */
 export async function sell(outlet, sub, { mode, ref }, user, now = new Date()) {
   const byStaff = sub.isNew;
+  const settings = await settingsOf(outlet._id);
   let order;
   const saved = await tx(async (session) => {
     // Built or claimed inside, because the whole step runs again after a clash.
@@ -97,6 +124,7 @@ export async function sell(outlet, sub, { mode, ref }, user, now = new Date()) {
       { _id: sub._id, outletId: outlet._id, status: 'requested' }, { touchedAt: now }, { returnDocument: 'after', session },
     );
     if (!s) fail(409, 'This request has already been answered');
+    checkStart(settings, sub.startDate, now);
     s.startDate = sub.startDate;
     order = await newOrder(outlet, {
       type: 'pickup', channel: byStaff ? 'pos' : 'web', stage: 'delivered', packaging: 0, delivery: 0, placedAt: now,
@@ -167,6 +195,11 @@ async function makeMeal(outlet, id, date, meal, now) {
  * One failure is logged and does not stop the others.
  */
 export async function createDueMeals(now = new Date()) {
+  await makeMeals(now);
+  await makeExtras(now);
+}
+
+async function makeMeals(now) {
   const subs = await Subscription.find({ status: 'active' }, 'outletId startDate weekdays meals').lean();
   const date = istDate(now);
   for (const [outletId, mine] of Map.groupBy(subs, (s) => String(s.outletId))) {
@@ -213,6 +246,7 @@ export async function cancelMade(outlet, slotId, user) {
     await o.save({ session });
     Object.assign(slot, { status: 'skipped', by: user.name });
     await slot.save({ session });
+    await cancelExtras(session, { outletId: outlet._id, subscriptionId: slot.subscriptionId, date: slot.date, meal: slot.meal });
     if (sub?.status === 'finished') {
       sub.status = 'active';
       await sub.save({ session });
@@ -326,5 +360,268 @@ export async function dayView(outletId, date, now = new Date()) {
   return {
     dishes: [...dishes.values()].sort((a, b) => a.name.localeCompare(b.name) || a.variant.localeCompare(b.variant)),
     made: made.map(named), skipped: slots.filter((s) => s.status === 'skipped').map(named), extras, warnings: [...warnings.values()], ending,
+  };
+}
+
+/* ---- extra food ---- */
+/** Cancels requested and accepted extras that no order has been made for. */
+export const cancelExtras = (session, filter) => MealExtra.updateMany(
+  { ...filter, status: { $in: ['requested', 'accepted'] }, orderId: null }, { status: 'cancelled' }, { session },
+);
+
+/** One open, unpaid order for the accepted extras of a meal that was made. Unanswered ones expire. */
+async function orderExtras(outlet, { subscriptionId: id, date, meal }, now) {
+  const order = await tx(async (session) => {
+    // Writing the subscription first makes two runs clash, so the later one finds these extras ordered already.
+    const sub = await Subscription.findOneAndUpdate({ _id: id, outletId: outlet._id }, { touchedAt: now }, { returnDocument: 'after', session });
+    if (!sub || !(await MealSlot.exists({ subscriptionId: id, date, meal, status: 'made' }).session(session))) return null;
+    const mine = { outletId: outlet._id, subscriptionId: id, date, meal, orderId: null };
+    await MealExtra.updateMany({ ...mine, status: 'requested' }, { status: 'expired' }, { session });
+    const lines = [];
+    const ordered = [];
+    for (const extra of await MealExtra.find({ ...mine, status: 'accepted' }).session(session)) {
+      try {
+        const [line] = await mealLines(outlet, sub, [extra], 1, session);
+        lines.push({ ...line, unitPrice: extra.unitPrice });
+        ordered.push(extra);
+      } catch (e) {
+        if (!(e instanceof HttpError)) throw e;
+        // The item or its size was deleted, so it cannot be cooked any more.
+        extra.status = 'expired';
+        await extra.save({ session });
+      }
+    }
+    if (!lines.length) return null;
+    const extras = await newOrder(outlet, {
+      type: sub.type, channel: 'web', packaging: 0, delivery: 0, placedAt: now, staffName: BY,
+      customer: { name: sub.name, phone: sub.phone, address: sub.address }, lines,
+    }, session);
+    await fireKot(extras, BY, session);
+    recalc(extras);
+    await extras.save({ session });
+    for (const extra of ordered) {
+      extra.orderId = extras._id;
+      await extra.save({ session });
+    }
+    return extras;
+  });
+  if (order) orderChanged(outlet, order);
+  publish(outlet._id, 'data', { path: '/subscriptions' });
+}
+
+/** Starts from today's made meals, not from active plans, because a plan can finish with its last meal. */
+async function makeExtras(now) {
+  const date = istDate(now);
+  const made = await MealSlot.find({ date, status: 'made' }, 'outletId subscriptionId meal').lean();
+  if (!made.length) return;
+  const waiting = await MealExtra.find(
+    { date, subscriptionId: { $in: made.map((s) => s.subscriptionId) }, status: { $in: ['requested', 'accepted'] }, orderId: null }, 'subscriptionId meal',
+  ).lean();
+  const due = new Set(waiting.map((e) => `${e.subscriptionId} ${e.meal}`));
+  for (const slot of made.filter((s) => due.has(`${s.subscriptionId} ${s.meal}`))) {
+    try {
+      const { from, until } = windowOf(await settingsOf(slot.outletId), date, slot.meal);
+      if (now >= from && now < until) await orderExtras(await Outlet.findById(slot.outletId), { ...slot, date }, now);
+    } catch (e) {
+      console.error(`Extras of meal plan ${slot.subscriptionId}, ${date} ${slot.meal}:`, e.message);
+    }
+  }
+}
+
+/* ---- what the customer and staff can change ---- */
+const AHEAD = 60;
+const EXTRAS_WAITING = 10;
+const TOO_LATE = 'It is too late to change this meal';
+
+/**
+ * Runs one change to an active subscription. Writing the subscription first makes the change clash with
+ * createDueMeals, so whichever is second runs again and sees what the first one did.
+ */
+async function change(sub, now, fn) {
+  const settings = await settingsOf(sub.outletId);
+  const out = await tx(async (session) => {
+    const s = await Subscription.findOneAndUpdate(
+      { _id: sub._id, outletId: sub.outletId, status: 'active' }, { touchedAt: now }, { returnDocument: 'after', session },
+    );
+    if (!s) fail(409, 'This plan cannot be changed');
+    return fn(s, session, settings);
+  });
+  publish(sub.outletId, 'data', { path: '/subscriptions' });
+  return out;
+}
+
+const slotOf = (s, date, meal) => ({ outletId: s.outletId, subscriptionId: s._id, date, meal });
+
+function checkAhead(date, now) {
+  if (date > addDays(istDate(now), AHEAD)) fail(400, `Choose a date within ${AHEAD} days`);
+}
+
+/** Customers are held to the cutoff. Staff have until the meal's orders are created. */
+function checkTime(settings, { date, meal }, by, now) {
+  const open = by === 'customer' ? isOpen(settings, date, now) : now < windowOf(settings, date, meal).from;
+  if (!open) fail(409, TOO_LATE);
+}
+
+async function addSkip(s, { date, meal }, by, session) {
+  await MealSlot.create([{ ...slotOf(s, date, meal), status: 'skipped', by }], { session });
+  await cancelExtras(session, slotOf(s, date, meal));
+}
+
+export const skip = (sub, { date, meal }, by, now = new Date()) => change(sub, now, async (s, session, settings) => {
+  checkAhead(date, now);
+  checkTime(settings, { date, meal }, by, now);
+  if (!isDue(s, date, meal)) fail(400, 'No meal is due then');
+  const slot = await MealSlot.findOne(slotOf(s, date, meal)).session(session);
+  if (slot?.status === 'made') fail(409, 'This meal is already in the kitchen');
+  if (!slot) await addSkip(s, { date, meal }, by, session);
+});
+
+export const unskip = (sub, { date, meal }, by, now = new Date()) => change(sub, now, async (s, session, settings) => {
+  checkTime(settings, { date, meal }, by, now);
+  const slot = await MealSlot.findOne(slotOf(s, date, meal)).session(session);
+  if (!slot) return;
+  // A meal that had an order was cancelled in the kitchen, and is not made a second time.
+  if (slot.status !== 'skipped' || slot.orderId) fail(409, 'This meal cannot be brought back');
+  await slot.deleteOne({ session });
+});
+
+/** Skips every meal of these dates that the customer may still skip, and says which ones it is too late for. */
+export async function pause(sub, { from, to }, now = new Date()) {
+  if (from > to || from < istDate(now)) fail(400, 'Choose dates from today onwards, in order');
+  checkAhead(to, now);
+  return change(sub, now, async (s, session, settings) => {
+    const slots = await MealSlot.find({ subscriptionId: s._id, date: { $gte: from, $lte: to } }).session(session).lean();
+    const skipped = [];
+    const late = [];
+    for (let date = from; date <= to; date = addDays(date, 1)) {
+      for (const meal of MEALS.filter((m) => isDue(s, date, m))) {
+        const slot = slots.find((x) => x.date === date && x.meal === meal);
+        if (slot?.status === 'skipped') continue;
+        if (slot || !isOpen(settings, date, now)) late.push({ date, meal });
+        else {
+          await addSkip(s, { date, meal }, 'customer', session);
+          skipped.push({ date, meal });
+        }
+      }
+    }
+    return { skipped, late };
+  });
+}
+
+/** Asks for more food with one meal. The price of this moment is the price that will be charged. */
+export const askExtra = (sub, { date, meal, itemId, variant = '', qty }, now = new Date()) => change(sub, now, async (s, session, settings) => {
+  checkAhead(date, now);
+  if (!isOpen(settings, date, now)) fail(409, TOO_LATE);
+  const slots = await MealSlot.find({ subscriptionId: s._id }).session(session).lean();
+  if (!upcoming(s, slots, istDate(now), now, settings).some((x) => x.date === date && x.meal === meal)) fail(409, 'No meal is coming then');
+  const waiting = await MealExtra.countDocuments({ subscriptionId: s._id, status: 'requested', date: { $gte: istDate(now) } }, { session });
+  if (waiting >= EXTRAS_WAITING) fail(409, 'Please wait for the restaurant to answer your earlier requests');
+  const item = await Item.findOne({ _id: itemId, outletId: s.outletId, online: true }).session(session);
+  if (!item || item.addonGroupIds.length) fail(400, 'This item cannot be asked for');
+  const outlet = await Outlet.findById(s.outletId).session(session);
+  const [line] = await mealLines(outlet, s, [{ itemId, variant, qty }], 1, session);
+  const [extra] = await MealExtra.create([{ ...slotOf(s, date, meal), itemId, variant, qty, name: line.name, unitPrice: line.unitPrice }], { session });
+  return extra;
+});
+
+export const cancelExtra = (sub, id, now = new Date()) => change(sub, now, async (s, session, settings) => {
+  const extra = await MealExtra.findOne({ _id: id, outletId: s.outletId, subscriptionId: s._id }).session(session);
+  if (!extra) fail(404, 'Request not found');
+  if (!isOpen(settings, extra.date, now)) fail(409, TOO_LATE);
+  if (!['requested', 'accepted'].includes(extra.status) || extra.orderId) fail(409, 'This request can no longer be cancelled');
+  extra.status = 'cancelled';
+  await extra.save({ session });
+});
+
+/** Staff say yes or no to a request. Yes is possible until the meal's orders are created. */
+export async function answerExtra(outlet, id, accepted, user, now = new Date()) {
+  const notFound = () => fail(404, 'Request not found');
+  const found = (await MealExtra.findOne({ _id: id, outletId: outlet._id }, 'subscriptionId').lean()) || notFound();
+  const settings = await settingsOf(outlet._id);
+  const out = await tx(async (session) => {
+    const sub = await Subscription.findOneAndUpdate(
+      { _id: found.subscriptionId, outletId: outlet._id }, { touchedAt: now }, { returnDocument: 'after', session },
+    );
+    const extra = (await MealExtra.findOne({ _id: id, outletId: outlet._id }).session(session)) || notFound();
+    if (extra.status !== 'requested') fail(409, 'This request has already been answered');
+    if (accepted) {
+      const { from } = windowOf(settings, extra.date, extra.meal);
+      if (sub?.status !== 'active' || now >= from) fail(409, 'It is too late to accept this request');
+    }
+    extra.status = accepted ? 'accepted' : 'rejected';
+    await extra.save({ session });
+    await logIn(session, outlet._id, user, `Meal plan extra ${extra.status}`, `${extra.qty} x ${extra.name} for ${sub?.name}, ${extra.date} ${extra.meal}`);
+    return extra;
+  });
+  publish(outlet._id, 'data', { path: '/subscriptions' });
+  return out;
+}
+
+/* ---- what the customer sees ---- */
+/** What a customer may see of an extra. */
+export const extraView = ({ _id, date, meal, name, variant, qty, unitPrice, status }) => ({ _id, date, meal, name, variant, qty, unitPrice, status });
+
+/** A menu's dishes with their names. A menu with a deleted dish or size counts as no menu. */
+export function namedDishes(dishes, items, portions = 1) {
+  const list = (dishes || []).map((d) => {
+    const item = items.find((i) => String(i._id) === String(d.itemId));
+    const fits = item && (item.variants?.length ? item.variants.some((v) => v.name === d.variant) : !d.variant);
+    return fits ? { name: item.name, variant: d.variant || '', qty: d.qty * portions } : null;
+  });
+  return list.includes(null) ? [] : list;
+}
+
+/** Online items without add-ons, at the prices an extra would be charged. */
+async function extraItems(outlet, type) {
+  const items = await Item.find({ outletId: outlet._id, online: true, addonGroupIds: { $size: 0 } }, 'name description diet price variants photo available')
+    .sort({ name: 1 }).lean();
+  const markup = outlet.markup?.[channelKey(type, 'web')] || 0;
+  const price = (item, variant) => priceLine(item, { variant, qty: 1 }, [], markup).unitPrice;
+  return items.map(({ _id, name, description, diet, photo, available, ...item }) => ({
+    _id, name, description, diet, photo, available,
+    price: item.variants?.length ? null : price(item),
+    variants: (item.variants || []).map((v) => ({ name: v.name, price: price(item, v.name) })),
+  }));
+}
+
+const DAYS = 14;
+
+/** The customer's page. It never holds a phone number or an address. */
+export async function planView(sub, now = new Date()) {
+  const today = istDate(now);
+  const [outlet, settings, slots, extras] = await Promise.all([
+    Outlet.findById(sub.outletId), settingsOf(sub.outletId), MealSlot.find({ subscriptionId: sub._id }).lean(),
+    MealExtra.find({ subscriptionId: sub._id, date: { $gte: today } }).sort({ date: 1, meal: -1, createdAt: 1 }).lean(),
+  ]);
+  const running = ['requested', 'active'].includes(sub.status);
+  const coming = new Set((running ? upcoming(sub, slots, today, now, settings) : []).map((x) => `${x.date} ${x.meal}`));
+  const shown = [];
+  for (let n = 0; n < DAYS; n++) {
+    const date = addDays(today, n);
+    for (const meal of MEALS) {
+      const slot = slots.find((s) => s.date === date && s.meal === meal);
+      if (slot || coming.has(`${date} ${meal}`)) shown.push({ date, meal, slot });
+    }
+  }
+  const menus = await Promise.all(shown.map((d) => (d.slot?.status === 'made' ? null : menuFor(sub.planId, d.date, d.meal))));
+  const [items, orders, extra] = await Promise.all([
+    Item.find({ outletId: sub.outletId, _id: { $in: menus.flatMap((m) => m || []).map((d) => d.itemId) } }, 'name variants').lean(),
+    Order.find({ outletId: sub.outletId, _id: { $in: shown.filter((d) => d.slot?.status === 'made').map((d) => d.slot.orderId) } }, 'lines').lean(),
+    extraItems(outlet, sub.type),
+  ]);
+  const days = shown.map(({ date, meal, slot }, i) => {
+    const state = slot?.status ?? 'due';
+    const dishes = state === 'made'
+      ? (orders.find((o) => String(o._id) === String(slot.orderId))?.lines || []).filter((l) => l.status !== 'void').map(({ name, variant, qty }) => ({ name, variant: variant || '', qty }))
+      : namedDishes(menus[i], items, sub.portions);
+    return { date, meal, dishes, state, open: sub.status === 'active' && state !== 'made' && !slot?.orderId && isOpen(settings, date, now) };
+  });
+  const { planName, period, portions, type, weekdays, meals, mealCount, price, startDate } = sub;
+  return {
+    outlet: { name: outlet.name, phone: outlet.phone }, name: sub.name,
+    plan: { name: planName, period, portions, type, weekdays, meals, mealCount, price, startDate },
+    status: sub.status, mealsLeft: mealCount - slots.filter((s) => s.status === 'made').length,
+    endDate: running ? endDate(sub, slots, today, now, settings) : null,
+    cutoff: settings.cutoff, days, extras: extras.map(extraView), items: extra,
   };
 }

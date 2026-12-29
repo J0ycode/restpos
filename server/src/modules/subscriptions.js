@@ -1,12 +1,14 @@
 import { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { priceLine, TAX_RATES } from '../../../shared/billing.js';
 import { allow, fail, idParam, istDate, parse, publish, token, tx, zDate, zId, zName, zPhone, zText } from '../lib.js';
-import { AddonGroup, Item, Order } from '../models.js';
-import { logIn } from '../services/orders.js';
+import { AddonGroup, Item, Order, Outlet } from '../models.js';
+import { logIn, outletBySlug } from '../services/orders.js';
 import { endDate, MEALS } from '../services/meal-dates.js';
 import {
-  cancelMade, copyPlan, createDueMeals, dayView, MealSlot, Plan, PlanMenu, PushDevice, sell, settingsOf, Subscription, SubscriptionSetting,
+  answerExtra, askExtra, cancelExtra, cancelExtras, cancelMade, checkStart, copyPlan, createDueMeals, dayView, extraView, MealSlot, namedDishes,
+  oncePerKey, pause, Plan, PlanMenu, planView, PushDevice, sell, settingsOf, skip, Subscription, SubscriptionSetting, unskip,
 } from '../services/subscriptions.js';
 
 const r = Router();
@@ -148,17 +150,23 @@ const row = async (req, sub) => (await rows(req.outletId, [sub]))[0];
 r.get('/subscriptions', counter, async (req, res) => {
   res.json(await rows(req.outletId, await Subscription.find({ outletId: req.outletId }).sort({ createdAt: -1 }).lean()));
 });
+const zSubscriber = {
+  name: zName, phone: zPhone, address: zText(300).optional(), portions: z.number().int().min(1).max(20),
+  type: z.enum(['pickup', 'delivery']), startDate: zDate,
+};
+const checkAddress = (b) => { if (b.type === 'delivery' && !b.address) fail(400, 'Add the delivery address'); };
+
 r.post('/subscriptions', counter, async (req, res) => {
-  const b = parse(z.object({
-    planId: zId, name: zName, phone: zPhone, address: zText(300).optional(), portions: z.number().int().min(1).max(20),
-    type: z.enum(['pickup', 'delivery']), startDate: zDate, ...zPay,
-  }), req.body);
-  const { planId, mode, ref, ...details } = b;
-  if (details.type === 'delivery' && !details.address) fail(400, 'Add the delivery address');
-  const plan = await Plan.findOne({ _id: planId, outletId: req.outletId, active: true });
-  if (!plan) fail(400, 'This plan is not on sale');
-  const sub = new Subscription({ ...details, ...copyPlan(plan), outletId: req.outletId });
-  res.status(201).json(await row(req, await sell(req.outlet, sub, { mode, ref }, req.user)));
+  const b = parse(z.object({ planId: zId, ...zSubscriber, ...zPay, key: z.string().uuid().optional() }), req.body);
+  const { planId, mode, ref, key, ...details } = b;
+  checkAddress(details);
+  const sub = await oncePerKey(req.outletId, key, planId, details.phone, async () => {
+    const plan = await Plan.findOne({ _id: planId, outletId: req.outletId, active: true });
+    if (!plan) fail(400, 'This plan is not on sale');
+    const fresh = new Subscription({ ...details, ...copyPlan(plan), outletId: req.outletId, requestKey: key });
+    return sell(req.outlet, fresh, { mode, ref }, req.user);
+  });
+  res.status(201).json(await row(req, sub));
 });
 r.post('/subscriptions/:id/accept', counter, async (req, res) => {
   const b = parse(z.object({ ...zPay, startDate: zDate.optional() }), req.body);
@@ -192,6 +200,7 @@ r.post('/subscriptions/:id/end', manager, async (req, res) => {
       await findSub(req, session);
       fail(409, 'Only an active plan can be ended');
     }
+    await cancelExtras(session, { outletId: req.outletId, subscriptionId: s._id });
     const made = await MealSlot.countDocuments({ subscriptionId: s._id, status: 'made' }, { session });
     const order = await Order.findOne({ _id: s.orderId, outletId: req.outletId }).session(session);
     const mealsLeft = s.mealCount - made;
@@ -203,6 +212,21 @@ r.post('/subscriptions/:id/end', manager, async (req, res) => {
   changed(req);
   res.json(out);
 });
+
+const zSlot = z.object({ date: zDate, meal: z.enum(MEALS) });
+for (const [action, apply] of [['skip', skip], ['unskip', unskip]]) {
+  r.post(`/subscriptions/:id/${action}`, counter, async (req, res) => {
+    const b = parse(zSlot, req.body);
+    const sub = await findSub(req);
+    await apply(sub, b, req.user.name);
+    res.json(await row(req, sub));
+  });
+}
+for (const [action, accepted] of [['accept', true], ['reject', false]]) {
+  r.post(`/subscriptions/extras/:id/${action}`, counter, async (req, res) => {
+    res.json(await answerExtra(req.outlet, idParam(req), accepted, req.user));
+  });
+}
 
 const linkView = ({ token: t }) => ({ token: t ?? null, path: t ? `/my-plan/${t}` : null });
 r.get('/subscriptions/:id/link', counter, async (req, res) => res.json(linkView(await findSub(req))));
@@ -221,3 +245,76 @@ r.post('/subscriptions/:id/link', manager, async (req, res) => {
 });
 
 export default r;
+
+/* ---- customers ---- */
+export const publicRouter = Router();
+const limited = (limit, keyGenerator) => rateLimit({
+  windowMs: 10 * 60000, limit, standardHeaders: true, legacyHeaders: false,
+  message: { error: 'Too many requests. Please wait a few minutes or call the restaurant.' }, ...(keyGenerator && { keyGenerator }),
+});
+// Requests are limited for each network, and changes to one plan for each link.
+const requestLimit = limited(10);
+const changeLimit = limited(60, (req) => req.params.token);
+const zToken = z.string().regex(/^[\w-]{24}$/, 'This link is not valid. Please ask the restaurant.');
+
+const storeOutlet = async (slug) => {
+  const outlet = await outletBySlug(parse(zText(40), slug));
+  if (!outlet?.webOrdering) fail(404, 'Online ordering is closed');
+  return outlet;
+};
+/** Every handler of a link starts here, and then looks only inside this subscription. */
+const byToken = async (req) => (await Subscription.findOne({ token: parse(zToken, req.params.token) }))
+  || fail(404, 'This link is no longer valid. Please ask the restaurant.');
+
+publicRouter.get('/public/store/:slug/plans', async (req, res) => {
+  const outlet = await storeOutlet(req.params.slug);
+  const [settings, plans] = await Promise.all([settingsOf(outlet._id), Plan.find({ outletId: outlet._id, active: true }).sort({ price: 1 }).lean()]);
+  const menus = await PlanMenu.find({ planId: { $in: plans.map((p) => p._id) }, weekday: { $exists: true } }).sort({ weekday: 1, meal: -1 }).lean();
+  const items = await Item.find({ outletId: outlet._id, _id: { $in: menus.flatMap((m) => m.dishes.map((d) => d.itemId)) } }, 'name variants').lean();
+  res.json({
+    outlet: { name: outlet.name, phone: outlet.phone, slug: outlet.slug, taxInclusive: outlet.taxInclusive }, cutoff: settings.cutoff,
+    plans: plans.map(({ _id, name, period, price, taxRate, weekdays, meals, mealCount }) => ({
+      _id, name, period, price, taxRate, weekdays, meals, mealCount,
+      menu: menus.filter((m) => String(m.planId) === String(_id)).map(({ weekday, meal, dishes }) => ({ weekday, meal, dishes: namedDishes(dishes, items) })),
+    })),
+  });
+});
+
+publicRouter.post('/public/store/:slug/plans/:id/request', requestLimit, async (req, res) => {
+  const { key, ...details } = parse(z.object({ ...zSubscriber, key: z.string().uuid() }), req.body);
+  checkAddress(details);
+  const outlet = await storeOutlet(req.params.slug);
+  const planId = idParam(req);
+  const sub = await oncePerKey(outlet._id, key, planId, details.phone, async () => {
+    const plan = await Plan.findOne({ _id: planId, outletId: outlet._id, active: true });
+    if (!plan) fail(404, 'This plan is not on sale');
+    checkStart(await settingsOf(outlet._id), details.startDate);
+    const saved = await Subscription.create({ ...details, ...copyPlan(plan), outletId: outlet._id, requestKey: key, token: token() });
+    publish(outlet._id, 'data', { path: '/subscriptions' });
+    publish(outlet._id, 'call', { label: `${saved.name} asked for the ${saved.planName} plan` });
+    return saved;
+  });
+  res.status(201).json({ token: sub.token });
+});
+
+publicRouter.get('/public/plan/:token', async (req, res) => res.json(await planView(await byToken(req))));
+
+for (const [action, apply] of [['skip', skip], ['unskip', unskip]]) {
+  publicRouter.post(`/public/plan/:token/${action}`, changeLimit, async (req, res) => {
+    const b = parse(zSlot, req.body);
+    await apply(await byToken(req), b, 'customer');
+    res.json({ ok: true });
+  });
+}
+publicRouter.post('/public/plan/:token/pause', changeLimit, async (req, res) => {
+  const b = parse(z.object({ from: zDate, to: zDate }), req.body);
+  res.json(await pause(await byToken(req), b));
+});
+publicRouter.post('/public/plan/:token/extras', changeLimit, async (req, res) => {
+  const b = parse(zSlot.extend({ itemId: zId, variant: zText(60).optional(), qty: z.number().int().min(1).max(20) }), req.body);
+  res.status(201).json(extraView(await askExtra(await byToken(req), b)));
+});
+publicRouter.post('/public/plan/:token/extras/:id/cancel', changeLimit, async (req, res) => {
+  await cancelExtra(await byToken(req), idParam(req));
+  res.json({ ok: true });
+});
