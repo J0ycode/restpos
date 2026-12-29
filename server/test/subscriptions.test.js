@@ -760,6 +760,237 @@ test('the plan page lists plans on sale with their weekly menu', async () => {
   await M.Outlet.updateOne({ _id: main._id }, { webOrdering: true });
 });
 
+/* ---- day-before notices ---- */
+const FCM = 'https://fcm.googleapis.com/fcm/send/';
+/** Keys in the form a browser gives them: a point of 65 bytes and a secret of 16. */
+const KEYS = { p256dh: Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 7)]).toString('base64url'), auth: Buffer.alloc(16, 9).toString('base64url') };
+const curry = () => [{ itemId: item('RC01'), qty: 1 }];
+/** Records every push instead of sending it. reply may throw, as the push service does. */
+async function pushes(t, reply = () => {}) {
+  const Push = await import('../src/services/push.js');
+  Object.assign(process.env, { PUSH_PUBLIC_KEY: 'public-key', PUSH_PRIVATE_KEY: 'private-key', PUBLIC_URL: 'https://pos.example.com' });
+  await ok('manager', 'PATCH', '/subscriptions/settings', { notifyAt: '17:00', cutoff: '20:00' });
+  const sent = [];
+  Push.setTransport(async (device, payload, ttl) => {
+    sent.push({ endpoint: device.endpoint, payload, ttl });
+    await reply(device);
+  });
+  t.after(() => {
+    delete process.env.PUSH_PUBLIC_KEY;
+    delete process.env.PUSH_PRIVATE_KEY;
+    delete process.env.PUBLIC_URL;
+  });
+  return sent;
+}
+const addDevice = async (sub, name) => ok('guest', 'POST', `${await mineOf(sub)}/device`, { endpoint: FCM + name, expirationTime: null, keys: KEYS });
+const noticesOf = (sub) => S.MealNotice.find({ subscriptionId: sub._id });
+const sentTo = (sent, name) => sent.filter((x) => x.endpoint === FCM + name);
+
+test('one notice for tomorrow', async (t) => {
+  const sent = await pushes(t);
+  const date = '2031-03-03';
+  const eve = addDays(date, -1);
+  const { plan, sub } = await named('Notified', undefined, { meals: ['lunch', 'dinner'] });
+  await setMenu(plan, date);
+  await setMenu(plan, date, curry(), 'dinner');
+  await S.skip(sub, { date, meal: 'dinner' }, 'customer', when(eve, '10:00'));
+  await addDevice(sub, 'phone');
+  await addDevice(sub, 'tablet');
+  await Promise.all([S.sendNotices(when(eve, '17:00')), S.sendNotices(when(eve, '17:00'))]);
+  await S.sendNotices(when(eve, '17:01'));
+  const notices = await noticesOf(sub);
+  assert.equal(notices.length, 1);
+  const dish = items.find((i) => i.code === 'RC01').name;
+  assert.equal(notices[0].text, `Tomorrow: Lunch: ${dish}. Cancel before 8 PM.`);
+  for (const name of ['phone', 'tablet']) {
+    assert.equal(sentTo(sent, name).length, 1);
+    assert.deepEqual(sentTo(sent, name)[0].payload, { title: main.name, body: notices[0].text, url: `/my-plan/${await tokenOf(sub)}` });
+    // A phone that was off does not get the notice after the cutoff.
+    assert.equal(sentTo(sent, name)[0].ttl, 3 * 3600);
+  }
+  const page = await S.planView(await live(sub), when(eve, '18:00'));
+  assert.deepEqual(page.notice, { date, text: notices[0].text, seen: false });
+  assert.equal(page.pushKey, 'public-key');
+  await ok('guest', 'POST', `${await mineOf(sub)}/seen`);
+  assert.equal((await S.planView(await live(sub), when(eve, '18:00'))).notice.seen, true);
+  // By the next day the notice is no longer about tomorrow.
+  assert.equal((await S.planView(await live(sub), when(date, '08:00'))).notice, null);
+});
+
+test('no notice before 5 PM, from 8 PM, or with nothing due', async (t) => {
+  const sent = await pushes(t);
+  const date = '2031-03-10';
+  const eve = addDays(date, -1);
+  const { plan, sub } = await named('Early Late');
+  await setMenu(plan, date);
+  const idle = await named('Nothing Due');
+  await setMenu(idle.plan, date);
+  await S.skip(idle.sub, { date, meal: 'lunch' }, 'customer', when(eve, '10:00'));
+  const noMenu = await named('No Menu');
+  await addDevice(sub, 'early');
+  await addDevice(idle.sub, 'idle');
+  await addDevice(noMenu.sub, 'nomenu');
+  await S.sendNotices(when(eve, '16:59'));
+  await S.sendNotices(when(eve, '20:00'));
+  assert.equal((await noticesOf(sub)).length, 0);
+  await S.sendNotices(when(eve, '19:59'));
+  assert.equal((await noticesOf(sub)).length, 1);
+  assert.equal(sentTo(sent, 'early').length, 1);
+  for (const [who, name] of [[idle, 'idle'], [noMenu, 'nomenu']]) {
+    assert.equal((await noticesOf(who.sub)).length, 0);
+    assert.equal(sentTo(sent, name).length, 0);
+  }
+});
+
+test('a failed push changes nothing else', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {});
+  const sent = await pushes(t, (device) => {
+    if (device.endpoint.endsWith('down')) throw new Error('Socket timeout');
+    if (device.endpoint.endsWith('old')) throw Object.assign(new Error('Received unexpected response code'), { statusCode: 410 });
+  });
+  const date = '2031-03-17';
+  const eve = addDays(date, -1);
+  const a = await named('Unlucky');
+  const b = await named('After Unlucky');
+  await setMenu(a.plan, date);
+  await setMenu(b.plan, date);
+  await addDevice(a.sub, 'down');
+  await addDevice(a.sub, 'old');
+  await addDevice(a.sub, 'fine');
+  await addDevice(b.sub, 'next');
+  await S.sendNotices(when(eve, '17:00'));
+  assert.equal((await slotsOf(a.sub)).length, 0);
+  assert.equal(await statusOf(a.sub), 'active');
+  assert.equal((await noticesOf(a.sub)).length, 1);
+  assert.equal((await noticesOf(b.sub)).length, 1);
+  assert.equal(sentTo(sent, 'fine').length, 1);
+  assert.equal(sentTo(sent, 'next').length, 1);
+  const left = await S.PushDevice.find({ subscriptionId: a.sub._id });
+  assert.deepEqual(left.map((d) => d.endpoint).sort(), [`${FCM}down`, `${FCM}fine`]);
+  assert.ok(errors.mock.calls.length);
+  assert.ok(!JSON.stringify(errors.mock.calls.map((c) => c.arguments)).includes(FCM), 'a push address reached the log');
+});
+
+test("push addresses must belong to a browser's push service", async () => {
+  const Push = await import('../src/services/push.js');
+  const { sub } = await named('Addresses');
+  const mine = await mineOf(sub);
+  const save = (endpoint, keys = KEYS) => pub('POST', `${mine}/device`, { endpoint, keys });
+  for (const endpoint of [
+    'https://127.0.0.1/x', 'http://fcm.googleapis.com/x', 'https://fcm.googleapis.com.evil.test/x', 'https://evil.test/fcm.googleapis.com',
+    'https://user@fcm.googleapis.com/x', 'https://:pw@fcm.googleapis.com/x', 'https://fcm.googleapis.com:8443/x', 'https://fcm.googleapis.com@127.0.0.1/x',
+    'https://push.apple.com.evil.test/x', 'not an address',
+  ]) {
+    assert.equal(Push.knownPushHost(endpoint), false, endpoint);
+    assert.equal((await save(endpoint)).status, 400, endpoint);
+  }
+  for (const endpoint of [
+    `${FCM}a`, 'https://fcm.googleapis.com:443/x', 'https://web.push.apple.com/x', 'https://api.push.apple.com/x',
+    'https://updates.push.services.mozilla.com/x', 'https://db5p.notify.windows.com/w/?token=x',
+  ]) assert.equal(Push.knownPushHost(endpoint), true, endpoint);
+  for (const keys of [{ ...KEYS, auth: 'short' }, { ...KEYS, p256dh: KEYS.auth }, { ...KEYS, auth: `${KEYS.auth.slice(1)}=` }, { auth: KEYS.auth }]) {
+    assert.equal((await save(`${FCM}a`, keys)).status, 400);
+  }
+  assert.equal(await S.PushDevice.countDocuments({ subscriptionId: sub._id }), 0);
+  // An address already stored is checked again before anything is sent to it.
+  let called = false;
+  Push.setTransport(async () => { called = true; });
+  assert.equal(await Push.sendPush({ endpoint: 'https://127.0.0.1/x' }, {}), 'failed');
+  assert.equal(called, false);
+});
+
+test('a subscription keeps at most five devices, and never shows their addresses', async () => {
+  const { sub } = await named('Many Phones');
+  for (let i = 1; i <= 6; i++) {
+    await addDevice(sub, `many${i}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  await addDevice(sub, 'many6');
+  const left = async () => (await S.PushDevice.find({ subscriptionId: sub._id })).map((d) => d.endpoint.slice(FCM.length)).sort();
+  assert.deepEqual(await left(), ['many2', 'many3', 'many4', 'many5', 'many6']);
+  const mine = await mineOf(sub);
+  await ok('guest', 'DELETE', `${mine}/device`, { endpoint: `${FCM}many2` });
+  assert.deepEqual(await left(), ['many3', 'many4', 'many5', 'many6']);
+  const page = await ok('guest', 'GET', mine);
+  assert.equal(page.pushKey, null);
+  assert.ok(!JSON.stringify(page).includes(FCM));
+  const backup = JSON.stringify(await ok('owner', 'GET', '/backup'));
+  for (const secret of [FCM, KEYS.auth, KEYS.p256dh]) assert.ok(!backup.includes(secret), `backup contains ${secret}`);
+  await ok('manager', 'POST', `/subscriptions/${sub._id}/link`);
+  assert.equal((await pub('POST', `${mine}/device`, { endpoint: `${FCM}late`, keys: KEYS })).status, 404);
+  assert.deepEqual(await left(), []);
+});
+
+test('staff see who has notifications off, and who asked for extras', async (t) => {
+  await pushes(t);
+  const date = '2031-03-24';
+  const on = await named('Has Push');
+  await named('Lacks Push');
+  await addDevice(on.sub, 'has');
+  await extraOf(on.sub, date);
+  const day = await S.dayView(main._id, date, when(addDays(date, -2)));
+  assert.ok(day.withoutPush.includes('Lacks Push'));
+  assert.ok(!day.withoutPush.includes('Has Push'));
+  assert.deepEqual(day.extras.map((e) => [e.subscriberName, e.name]), [['Has Push', items.find((i) => i.code === 'RC01').name]]);
+});
+
+test('the home-screen icon opens the dashboard', async () => {
+  const { sub } = await named('Homer');
+  const path = `/my-plan/${await tokenOf(sub)}`;
+  const res = await fetch(`${base}/public/plan/${await tokenOf(sub)}/manifest.webmanifest`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /^application\/manifest\+json/);
+  const manifest = await res.json();
+  assert.equal(manifest.start_url, path);
+  assert.equal(manifest.id, path);
+  assert.equal(manifest.scope, '/');
+  assert.ok(manifest.icons.every((i) => i.src.startsWith('/')));
+  assert.equal((await pub('GET', `/public/plan/${lib.token()}/manifest.webmanifest`)).status, 404);
+});
+
+test('an extra whose meal was never made expires when its time is over', async () => {
+  const date = '2031-04-07';
+  const { sub } = await named('Never Cooked');
+  const waiting = await extraOf(sub, date);
+  const agreed = await extraOf(sub, date);
+  await answer(agreed, true, date);
+  const states = async () => [(await extraNow(waiting)).status, (await extraNow(agreed)).status];
+  await S.createDueMeals(when(date, '14:59'));
+  assert.deepEqual(await states(), ['requested', 'accepted']);
+  await S.createDueMeals(when(date, '15:00'));
+  assert.deepEqual(await states(), ['expired', 'expired']);
+  assert.equal((await slotsOf(sub)).length, 0);
+});
+
+test('start dates must be real and at most 60 days ahead', async () => {
+  const plan = await newPlan(EVERY_DAY);
+  const counter = async (startDate) => (await call('cashier', 'POST', '/subscriptions', buy(plan, { startDate }))).status;
+  assert.equal(await counter(later(61)), 400);
+  assert.equal(await counter('2027-02-30'), 400);
+  assert.equal(await counter('2027-13-45'), 400);
+  assert.equal(await counter('soon'), 400);
+  assert.equal(await counter(later(60)), 201);
+  // A public request goes through the same check. This network's requests are nearly used up, so it is called directly.
+  const settings = await S.settingsOf(main._id);
+  assert.throws(() => S.checkStart(settings, later(61)), { status: 400 });
+  const waiting = await asked(plan);
+  assert.equal((await call('cashier', 'POST', `/subscriptions/${waiting._id}/accept`, { mode: 'cash', startDate: later(61) })).status, 400);
+  // Every other date these routes take.
+  const { sub } = await named('Dated');
+  const mine = await mineOf(sub);
+  const bad = '2027-02-30';
+  for (const [role, method, path, body] of [
+    ['guest', 'POST', `${mine}/skip`, { date: bad, meal: 'lunch' }],
+    ['guest', 'POST', `${mine}/unskip`, { date: bad, meal: 'lunch' }],
+    ['guest', 'POST', `${mine}/pause`, { from: bad, to: later(3) }],
+    ['guest', 'POST', `${mine}/pause`, { from: later(3), to: '2027-04-31' }],
+    ['guest', 'POST', `${mine}/extras`, { date: bad, meal: 'lunch', itemId: item('RC01'), qty: 1 }],
+    ['cashier', 'POST', `/subscriptions/${sub._id}/skip`, { date: bad, meal: 'lunch' }],
+    ['manager', 'PUT', `/subscriptions/plans/${plan._id}/menu`, { meal: 'lunch', date: bad, dishes: [] }],
+    ['cashier', 'GET', `/subscriptions/day?date=${bad}`],
+  ]) assert.equal((await call(role, method, path, body)).status, 400, path);
+});
+
 // Last, because it uses up this network's requests.
 test('requests and changes are rate limited', async () => {
   const { sub } = await named('Busy');

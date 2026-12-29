@@ -137,6 +137,20 @@ Uses Meta's WhatsApp Cloud API. Set `WHATSAPP_TOKEN` (a permanent token), `WHATS
 
 Order updates go only to website guests who tick the box. Staff can also send a bill from More, Send bill on WhatsApp: ask the guest first, because WhatsApp requires their agreement. Offers go only to customers who agreed to them. "Sent" means WhatsApp accepted the message, not that it was delivered. Meta charges for messages.
 
+## Meal plan notifications (optional)
+
+On the evening before, meal plan subscribers can get a browser notification about the next day's food. Make one pair of keys, once:
+
+```
+npx web-push generate-vapid-keys
+```
+
+Set the two keys as `PUSH_PUBLIC_KEY` and `PUSH_PRIVATE_KEY` in `server/.env` (or `live.env`), and `PUBLIC_URL` to your `https://` site address. Keep the private key secret and never commit it. Changing the keys later stops notices to phones that already turned them on, until they turn them on again.
+
+Without all three, no notification is sent and the button for them is hidden. Everything else works, and the customer's dashboard still shows the next day's food and the notice.
+
+On an iPhone, notifications work only after the dashboard is added to the home screen.
+
 ## Automatic campaign messages (optional)
 
 Without these, campaigns give staff one WhatsApp link per customer. Set all three in `server/.env` to send through your own messaging service:

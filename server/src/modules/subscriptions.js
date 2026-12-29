@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
@@ -5,16 +6,19 @@ import { priceLine, TAX_RATES } from '../../../shared/billing.js';
 import { allow, fail, idParam, istDate, parse, publish, token, tx, zDate, zId, zName, zPhone, zText } from '../lib.js';
 import { AddonGroup, Item, Order, Outlet } from '../models.js';
 import { logIn, outletBySlug } from '../services/orders.js';
-import { endDate, MEALS } from '../services/meal-dates.js';
+import { addDays, endDate, MEALS } from '../services/meal-dates.js';
+import { knownPushHost } from '../services/push.js';
 import {
-  answerExtra, askExtra, cancelExtra, cancelExtras, cancelMade, checkStart, copyPlan, createDueMeals, dayView, extraView, MealSlot, namedDishes,
-  oncePerKey, pause, Plan, PlanMenu, planView, PushDevice, sell, settingsOf, skip, Subscription, SubscriptionSetting, unskip,
+  answerExtra, askExtra, cancelExtra, cancelExtras, cancelMade, checkStart, copyPlan, createDueMeals, dayView, extraView, MealNotice, MealSlot,
+  namedDishes, oncePerKey, pause, Plan, PlanMenu, planView, PushDevice, saveDevice, sell, settingsOf, skip, Subscription, SubscriptionSetting, unskip,
 } from '../services/subscriptions.js';
 
 const r = Router();
 const manager = allow('manager');
 const counter = allow('manager', 'cashier');
 const changed = (req) => publish(req.outletId, 'data', { path: '/subscriptions' });
+// zDate lets 30 February through as 2 March. The first test keeps addDays from throwing on text that is no date.
+const zDay = zDate.refine((s) => !Number.isNaN(Date.parse(s)) && addDays(s, 0) === s, 'Invalid date');
 
 /* ---- settings ---- */
 const zTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM').refine((t) => t >= '06:00' && t <= '23:00', 'Use a time from 06:00 to 23:00');
@@ -73,7 +77,7 @@ r.patch('/subscriptions/plans/:id', manager, async (req, res) => {
 
 /* ---- menus ---- */
 const zMenu = z.object({
-  meal: z.enum(MEALS), weekday: z.number().int().min(0).max(6).optional(), date: zDate.optional(),
+  meal: z.enum(MEALS), weekday: z.number().int().min(0).max(6).optional(), date: zDay.optional(),
   dishes: z.array(z.object({ itemId: zId, variant: zText(60).optional(), qty: z.number().int().min(1).max(20) })).max(20),
 }).refine((m) => (m.weekday === undefined) !== (m.date === undefined), 'Choose a weekday or a date');
 
@@ -113,7 +117,7 @@ r.put('/subscriptions/plans/:id/menu', manager, async (req, res) => {
 
 /* ---- the day's meals ---- */
 r.get('/subscriptions/day', counter, async (req, res) => {
-  const { date } = parse(z.object({ date: zDate }), req.query);
+  const { date } = parse(z.object({ date: zDay }), req.query);
   // Opening the page catches up on anything the timer has not made yet.
   await createDueMeals();
   res.json(await dayView(req.outletId, date));
@@ -152,7 +156,7 @@ r.get('/subscriptions', counter, async (req, res) => {
 });
 const zSubscriber = {
   name: zName, phone: zPhone, address: zText(300).optional(), portions: z.number().int().min(1).max(20),
-  type: z.enum(['pickup', 'delivery']), startDate: zDate,
+  type: z.enum(['pickup', 'delivery']), startDate: zDay,
 };
 const checkAddress = (b) => { if (b.type === 'delivery' && !b.address) fail(400, 'Add the delivery address'); };
 
@@ -169,7 +173,7 @@ r.post('/subscriptions', counter, async (req, res) => {
   res.status(201).json(await row(req, sub));
 });
 r.post('/subscriptions/:id/accept', counter, async (req, res) => {
-  const b = parse(z.object({ ...zPay, startDate: zDate.optional() }), req.body);
+  const b = parse(z.object({ ...zPay, startDate: zDay.optional() }), req.body);
   const sub = await findSub(req);
   if (b.startDate) sub.startDate = b.startDate;
   res.json(await row(req, await sell(req.outlet, sub, b, req.user)));
@@ -213,7 +217,7 @@ r.post('/subscriptions/:id/end', manager, async (req, res) => {
   res.json(out);
 });
 
-const zSlot = z.object({ date: zDate, meal: z.enum(MEALS) });
+const zSlot = z.object({ date: zDay, meal: z.enum(MEALS) });
 for (const [action, apply] of [['skip', skip], ['unskip', unskip]]) {
   r.post(`/subscriptions/:id/${action}`, counter, async (req, res) => {
     const b = parse(zSlot, req.body);
@@ -300,6 +304,39 @@ publicRouter.post('/public/store/:slug/plans/:id/request', requestLimit, async (
 
 publicRouter.get('/public/plan/:token', async (req, res) => res.json(await planView(await byToken(req))));
 
+// The built app has a copy of the manifest, and only that is in the Docker image.
+const manifestFile = ['../../../web/dist/', '../../../web/public/'].map((dir) => new URL(`${dir}manifest.webmanifest`, import.meta.url)).find((f) => existsSync(f));
+const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+/** The app's manifest, but its home-screen icon opens this dashboard and not the staff sign-in. */
+publicRouter.get('/public/plan/:token/manifest.webmanifest', async (req, res) => {
+  const path = `/my-plan/${(await byToken(req)).token}`;
+  res.type('application/manifest+json').json({ ...manifest, id: path, start_url: path });
+});
+
+const zEndpoint = z.string().max(1000).refine(knownPushHost, 'Notifications are not supported in this browser');
+/** A browser key in base64url, of exactly this many bytes. */
+const zKey = (bytes, fits = () => true) => z.string().max(100).regex(/^[\w-]+$/, 'Invalid key')
+  .refine((k) => Buffer.from(k, 'base64url').length === bytes && fits(k), 'Invalid key');
+// p256dh is a point on a curve, and a full point starts with the byte 4.
+const zDevice = z.object({ endpoint: zEndpoint, keys: z.object({ p256dh: zKey(65, (k) => Buffer.from(k, 'base64url')[0] === 4), auth: zKey(16) }) });
+
+publicRouter.post('/public/plan/:token/device', changeLimit, async (req, res) => {
+  const b = parse(zDevice, req.body);
+  await saveDevice(await byToken(req), b);
+  res.status(201).json({ ok: true });
+});
+publicRouter.delete('/public/plan/:token/device', changeLimit, async (req, res) => {
+  const { endpoint } = parse(z.object({ endpoint: z.string().max(1000) }), req.body);
+  const sub = await byToken(req);
+  await PushDevice.deleteMany({ subscriptionId: sub._id, endpoint });
+  res.json({ ok: true });
+});
+publicRouter.post('/public/plan/:token/seen', changeLimit, async (req, res) => {
+  const sub = await byToken(req);
+  await MealNotice.updateMany({ subscriptionId: sub._id, seenAt: null }, { seenAt: new Date() });
+  res.json({ ok: true });
+});
+
 for (const [action, apply] of [['skip', skip], ['unskip', unskip]]) {
   publicRouter.post(`/public/plan/:token/${action}`, changeLimit, async (req, res) => {
     const b = parse(zSlot, req.body);
@@ -308,7 +345,7 @@ for (const [action, apply] of [['skip', skip], ['unskip', unskip]]) {
   });
 }
 publicRouter.post('/public/plan/:token/pause', changeLimit, async (req, res) => {
-  const b = parse(z.object({ from: zDate, to: zDate }), req.body);
+  const b = parse(z.object({ from: zDay, to: zDay }), req.body);
   res.json(await pause(await byToken(req), b));
 });
 publicRouter.post('/public/plan/:token/extras', changeLimit, async (req, res) => {

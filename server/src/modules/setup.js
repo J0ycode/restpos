@@ -520,7 +520,7 @@ r.get('/my/payslips', async (req, res) => {
 });
 
 /* ---- backup ---- */
-const PRIVATE = /password|passwd|secret|token|hash|credential|signature|^(otp|pin|salt)$|(api|auth|private|public|access|webhook|signing|encryption|merchant|session|request)_?key/i;
+const PRIVATE = /password|passwd|secret|token|hash|credential|signature|^(otp|pin|salt|endpoint)$|(api|auth|private|public|access|webhook|signing|encryption|merchant|session|request)_?key/i;
 /** Drops anything that looks like a credential, at any depth, whichever module stored it. */
 export function withoutSecrets(v) {
   if (Array.isArray(v)) return v.map(withoutSecrets);

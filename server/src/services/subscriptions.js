@@ -2,8 +2,9 @@ import { channelKey, priceLine } from '../../../shared/billing.js';
 import { isDuplicate, model, Schema } from '../db.js';
 import { fail, HttpError, istDate, publish, token, tx } from '../lib.js';
 import { Item, Order, Outlet } from '../models.js';
-import { addDays, endDate, isDue, isOpen, MEALS, upcoming, weekdayOf, windowOf } from './meal-dates.js';
+import { addDays, at as timeOn, endDate, isDue, isOpen, MEALS, upcoming, weekdayOf, windowOf } from './meal-dates.js';
 import { buildLines, cancelOrder, closeFree, fireKot, logIn, newOrder, orderChanged, recalc, settle } from './orders.js';
+import { pushReady, sendPush } from './push.js';
 
 const Id = Schema.Types.ObjectId;
 const outletId = { type: Id, ref: 'Outlet', required: true, index: true };
@@ -57,7 +58,7 @@ export const MealSlot = model('MealSlot', S({
 export const MealExtra = model('MealExtra', S({
   outletId, subscriptionId, date: String, meal: String, itemId: Id, variant: String, qty: Number, name: String, unitPrice: Number,
   status: { type: String, enum: ['requested', 'accepted', 'rejected', 'cancelled', 'expired'], default: 'requested' }, orderId: Id,
-}, [[{ subscriptionId: 1, date: 1 }], [{ outletId: 1, date: 1 }]]));
+}, [[{ subscriptionId: 1, date: 1 }], [{ outletId: 1, date: 1 }], [{ status: 1, date: 1 }]]));
 
 // The key names keep both browser keys out of backup downloads.
 export const PushDevice = model('PushDevice', S({
@@ -86,6 +87,7 @@ export async function menuFor(planId, date, meal, session = null) {
 }
 
 export function checkStart(settings, startDate, now = new Date()) {
+  checkAhead(startDate, now);
   if (!isOpen(settings, startDate, now)) fail(409, 'It is too late to start on that date. Choose a later one.');
 }
 
@@ -197,6 +199,7 @@ async function makeMeal(outlet, id, date, meal, now) {
 export async function createDueMeals(now = new Date()) {
   await makeMeals(now);
   await makeExtras(now);
+  await expireExtras(now);
 }
 
 async function makeMeals(now) {
@@ -269,13 +272,15 @@ export async function dayView(outletId, date, now = new Date()) {
     MealSlot.find({ outletId, status: 'made', date: { $gte: past ?? today } }, 'subscriptionId date meal').lean(),
   ]);
   const subs = await Subscription.find({
-    outletId, $or: [{ status: 'active' }, { _id: { $in: [...slots, ...later].map((s) => s.subscriptionId) } }],
+    outletId, $or: [{ status: 'active' }, { _id: { $in: [...slots, ...later, ...extras].map((s) => s.subscriptionId) } }],
   }).lean();
-  const [history, bills] = await Promise.all([
+  const [devices, history, bills] = await Promise.all([
+    PushDevice.find({ outletId }, 'subscriptionId').lean(),
     MealSlot.find({ outletId, subscriptionId: { $in: subs.map((s) => s._id) } }, 'subscriptionId date meal status').lean(),
     Order.find({ outletId, _id: { $in: subs.map((s) => s.orderId) } }, 'paidAt').lean(),
   ]);
   const byId = new Map(subs.map((s) => [String(s._id), s]));
+  const notified = new Set(devices.map((d) => String(d.subscriptionId)));
   const slotsBySub = Map.groupBy(history, (s) => String(s.subscriptionId));
   const paidAt = new Map(bills.map((o) => [String(o._id), o.paidAt]));
 
@@ -359,7 +364,9 @@ export async function dayView(outletId, date, now = new Date()) {
   })).filter((s) => s.mealsLeft <= 3);
   return {
     dishes: [...dishes.values()].sort((a, b) => a.name.localeCompare(b.name) || a.variant.localeCompare(b.variant)),
-    made: made.map(named), skipped: slots.filter((s) => s.status === 'skipped').map(named), extras, warnings: [...warnings.values()], ending,
+    made: made.map(named), skipped: slots.filter((s) => s.status === 'skipped').map(named),
+    extras: extras.map((e) => ({ ...e, subscriberName: byId.get(String(e.subscriptionId))?.name })), warnings: [...warnings.values()], ending,
+    withoutPush: subs.filter((s) => s.status === 'active' && !notified.has(String(s._id))).map((s) => s.name),
   };
 }
 
@@ -427,6 +434,118 @@ async function makeExtras(now) {
     }
   }
 }
+
+/** Extras that were not ordered by the end of their meal's time expire, also when the meal was never made. */
+async function expireExtras(now) {
+  const waiting = { status: { $in: ['requested', 'accepted'] }, orderId: null };
+  const extras = await MealExtra.find({ ...waiting, date: { $lte: istDate(now) } }, 'outletId date meal').lean();
+  for (const [outletId, mine] of Map.groupBy(extras, (e) => String(e.outletId))) {
+    try {
+      const settings = await settingsOf(outletId);
+      const over = mine.filter((e) => now >= windowOf(settings, e.date, e.meal).until);
+      if (!over.length) continue;
+      await MealExtra.updateMany({ ...waiting, _id: { $in: over.map((e) => e._id) } }, { status: 'expired' });
+      publish(outletId, 'data', { path: '/subscriptions' });
+    } catch (e) {
+      console.error(`Extras of outlet ${outletId}:`, e.message);
+    }
+  }
+}
+
+/* ---- notices and devices ---- */
+const DEVICES = 5;
+const AT_ONCE = 5;
+
+/** 20:00 is shown as 8 PM, and 20:30 as 8:30 PM. */
+function clock(time) {
+  const [h, m] = time.split(':').map(Number);
+  return `${h % 12 || 12}${m ? `:${String(m).padStart(2, '0')}` : ''} ${h < 12 ? 'AM' : 'PM'}`;
+}
+
+/** The notice about one date, or null when no meal with a menu is coming then. */
+async function noticeText(sub, slots, date, today, now, settings) {
+  const parts = [];
+  for (const { meal } of upcoming(sub, slots, today, now, settings).filter((x) => x.date === date)) {
+    const menu = await menuFor(sub.planId, date, meal);
+    if (!menu) continue;
+    const items = await Item.find({ outletId: sub.outletId, _id: { $in: menu.map((d) => d.itemId) } }, 'name variants').lean();
+    const dishes = namedDishes(menu, items).map((d) => (d.variant ? `${d.name} (${d.variant})` : d.name));
+    if (dishes.length) parts.push(`${meal === 'lunch' ? 'Lunch' : 'Dinner'}: ${dishes.join(', ')}.`);
+  }
+  return parts.length ? `Tomorrow: ${parts.join(' ')} Cancel before ${clock(settings.cutoff)}.` : null;
+}
+
+/** Saves one subscription's notice, then sends it to each of its devices. */
+async function notify(outlet, sub, slots, date, now, settings) {
+  const text = await noticeText(sub, slots, date, istDate(now), now, settings);
+  if (!text) return;
+  try {
+    // Saved first: of two runs at the same moment, only the one that saves it sends it.
+    await MealNotice.create({ outletId: outlet._id, subscriptionId: sub._id, date, text });
+  } catch (e) {
+    if (isDuplicate(e)) return;
+    throw e;
+  }
+  publish(outlet._id, 'data', { path: '/subscriptions' });
+  // A restored subscription has no link to open until staff make a new one.
+  if (!pushReady() || !sub.token) return;
+  const devices = await PushDevice.find({ subscriptionId: sub._id }).lean();
+  const payload = { title: outlet.name, body: text, url: `/my-plan/${sub.token}` };
+  const ttl = Math.max(0, Math.round((timeOn(istDate(now), settings.cutoff) - now) / 1000));
+  await Promise.all(devices.map(async (device) => {
+    if (await sendPush(device, payload, ttl) === 'gone') await PushDevice.deleteOne({ _id: device._id });
+  }));
+}
+
+/**
+ * Tells each subscriber what is coming tomorrow, once, from notifyAt until the cutoff.
+ * One failure is logged and does not stop the others.
+ */
+export async function sendNotices(now = new Date()) {
+  const today = istDate(now);
+  const date = addDays(today, 1);
+  const subs = await Subscription.find({ status: 'active' }).lean();
+  for (const [outletId, mine] of Map.groupBy(subs, (s) => String(s.outletId))) {
+    try {
+      const settings = await settingsOf(outletId);
+      if (now < timeOn(today, settings.notifyAt) || !isOpen(settings, date, now)) continue;
+      const done = new Set((await MealNotice.find({ outletId, date }, 'subscriptionId').lean()).map((n) => String(n.subscriptionId)));
+      const left = mine.filter((s) => !done.has(String(s._id)));
+      if (!left.length) continue;
+      const [outlet, slots] = await Promise.all([
+        Outlet.findById(outletId), MealSlot.find({ outletId, subscriptionId: { $in: left.map((s) => s._id) } }).lean(),
+      ]);
+      const bySub = Map.groupBy(slots, (s) => String(s.subscriptionId));
+      // A few at a time, so one slow push service does not hold up everyone else.
+      await Promise.all(Array.from({ length: AT_ONCE }, async () => {
+        for (let sub = left.shift(); sub; sub = left.shift()) {
+          try {
+            await notify(outlet, sub, bySub.get(String(sub._id)) || [], date, now, settings);
+          } catch (e) {
+            console.error(`Notice of meal plan ${sub._id}, ${date}:`, e.message);
+          }
+        }
+      }));
+    } catch (e) {
+      console.error(`Meal notices of outlet ${outletId}:`, e.message);
+    }
+  }
+}
+
+/** Saves a browser to notify. A subscription keeps its five newest. */
+export const saveDevice = (sub, { endpoint, keys }, now = new Date()) => tx(async (session) => {
+  // Looked up by the link again, so a link replaced a moment ago cannot add a device.
+  const s = await Subscription.findOneAndUpdate(
+    { _id: sub._id, outletId: sub.outletId, token: sub.token }, { touchedAt: now }, { returnDocument: 'after', session },
+  );
+  if (!s) fail(404, 'This link is no longer valid. Please ask the restaurant.');
+  await PushDevice.updateOne(
+    { subscriptionId: s._id, endpoint }, { $set: { outletId: s.outletId, authKey: keys.auth, publicKey: keys.p256dh } }, { upsert: true, session },
+  );
+  const all = await PushDevice.find({ subscriptionId: s._id }).sort({ createdAt: -1 }).session(session).lean();
+  const extra = all.filter((d) => d.endpoint !== endpoint).slice(DEVICES - 1);
+  if (extra.length) await PushDevice.deleteMany({ _id: { $in: extra.map((d) => d._id) } }, { session });
+});
 
 /* ---- what the customer and staff can change ---- */
 const AHEAD = 60;
@@ -589,9 +708,11 @@ const DAYS = 14;
 /** The customer's page. It never holds a phone number or an address. */
 export async function planView(sub, now = new Date()) {
   const today = istDate(now);
-  const [outlet, settings, slots, extras] = await Promise.all([
+  const [outlet, settings, slots, extras, notice] = await Promise.all([
     Outlet.findById(sub.outletId), settingsOf(sub.outletId), MealSlot.find({ subscriptionId: sub._id }).lean(),
     MealExtra.find({ subscriptionId: sub._id, date: { $gte: today } }).sort({ date: 1, meal: -1, createdAt: 1 }).lean(),
+    // Only while it is still about tomorrow.
+    MealNotice.findOne({ subscriptionId: sub._id, date: addDays(today, 1) }).lean(),
   ]);
   const running = ['requested', 'active'].includes(sub.status);
   const coming = new Set((running ? upcoming(sub, slots, today, now, settings) : []).map((x) => `${x.date} ${x.meal}`));
@@ -623,5 +744,7 @@ export async function planView(sub, now = new Date()) {
     status: sub.status, mealsLeft: mealCount - slots.filter((s) => s.status === 'made').length,
     endDate: running ? endDate(sub, slots, today, now, settings) : null,
     cutoff: settings.cutoff, days, extras: extras.map(extraView), items: extra,
+    notice: notice ? { date: notice.date, text: notice.text, seen: !!notice.seenAt } : null,
+    pushKey: pushReady() ? process.env.PUSH_PUBLIC_KEY : null,
   };
 }

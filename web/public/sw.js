@@ -6,6 +6,22 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
+// The meal plan's day-before notice.
+self.addEventListener('push', (e) => {
+  const data = e.data?.json() ?? {};
+  e.waitUntil(self.registration.showNotification(data.title || 'Tablekart', {
+    body: data.body, icon: '/icon-192.png', tag: 'meal-plan', data: { url: data.url },
+  }));
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  // Only the path is used, so a notice can never open another site.
+  const { pathname } = new URL(e.notification.data?.url || '/', location.origin);
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((open) => {
+    const page = open.find((c) => new URL(c.url).pathname === pathname);
+    return page ? page.focus() : self.clients.openWindow(pathname);
+  }));
+});
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api')) return;
