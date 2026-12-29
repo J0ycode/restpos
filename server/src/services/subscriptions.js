@@ -369,6 +369,8 @@ export async function dayView(outletId, date, now = new Date()) {
     mealsLeft: s.mealCount - (slotsBySub.get(String(s._id)) || []).filter((x) => x.status === 'made').length,
   })).filter((s) => s.mealsLeft <= 3);
   return {
+    // Staff who take a payment need the first day a plan may start on.
+    startFrom: firstStart(settings, now),
     dishes: [...dishes.values()].sort((a, b) => a.name.localeCompare(b.name) || a.variant.localeCompare(b.variant)),
     made: made.map(named), skipped: slots.filter((s) => s.status === 'skipped').map(named),
     extras: extras.map((e) => ({ ...e, subscriberName: byId.get(String(e.subscriptionId))?.name })), warnings: [...warnings.values()], ending,

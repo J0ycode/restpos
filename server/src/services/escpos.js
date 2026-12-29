@@ -95,7 +95,7 @@ export function billSlip(o, outlet, { width, copy, payText }) {
   s.rule().pair('Subtotal', money(t.subtotal));
   row(itemOff > 0, 'Item discounts', `-${money(itemOff)}`);
   row(t.discount > itemOff, `Discount ${o.discount?.code || ''}`, `-${money(t.discount - itemOff)}`);
-  row(free, o.noCharge?.kind === 'staff' ? 'Staff meal' : 'With our compliments', `-${money(t.waived || 0)}`);
+  row(free, { staff: 'Staff meal', plan: 'Meal plan' }[o.noCharge?.kind] || 'With our compliments', `-${money(t.waived || 0)}`);
   row(t.redeemed > 0, 'Points used', `-${money(t.redeemed)}`);
   row(t.service > 0, `Service charge ${o.servicePct}% (optional)`, money(t.service));
   row(t.packaging > 0, 'Packing', money(t.packaging));

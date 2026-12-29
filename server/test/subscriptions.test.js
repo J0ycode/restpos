@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { init } from '../src/db.js';
+import { billSlip } from '../src/services/escpos.js';
 import { addDays } from '../src/services/meal-dates.js';
 import { startTestDb } from './db.js';
 
@@ -404,6 +405,23 @@ test('plan meals are not giveaways', async () => {
   assert.deepEqual(await read(), before);
 });
 
+test('the receipt says Meal plan', async () => {
+  const date = '2030-03-11';
+  const { plan, sub } = await sold();
+  await setMenu(plan, date);
+  await S.createDueMeals(when(date));
+  const [slot] = await slotsOf(sub);
+  const order = await M.Order.findById(slot.orderId);
+  const printed = (o) => billSlip(o, main, { width: 48 }).toString('latin1');
+  assert.ok(printed(order).includes('Meal plan'));
+  assert.ok(!printed(order).includes('With our compliments'));
+  // The choices staff make by hand keep their own words.
+  order.noCharge.kind = 'guest';
+  assert.ok(printed(order).includes('With our compliments'));
+  order.noCharge.kind = 'staff';
+  assert.ok(printed(order).includes('Staff meal'));
+});
+
 test('cancelling a made meal gives it back', async () => {
   const date = '2030-03-18';
   const { plan, sub } = await sold(undefined, { mealCount: 1 });
@@ -794,6 +812,8 @@ test('the plan page lists plans on sale with their weekly menu', async () => {
   assert.equal(page.startFrom, S.firstStart({ cutoff }));
   assert.equal(S.firstStart({ cutoff: '20:00' }, when('2030-06-01', '19:59')), '2030-06-02');
   assert.equal(S.firstStart({ cutoff: '20:00' }, when('2030-06-01', '20:00')), '2030-06-03');
+  // Staff get the same date with the day's meals.
+  assert.equal((await ok('cashier', 'GET', `/subscriptions/day?date=${later()}`)).startFrom, S.firstStart({ cutoff }));
   assert.equal((await ok('guest', 'GET', `/public/store/${main.slug}`)).plans, true);
   assert.ok(!page.plans.some((p) => p._id === off._id));
   assert.equal((await ask(off)).status, 404);

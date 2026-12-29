@@ -3,7 +3,7 @@ import './style.css';
 import { Component, useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { PrintAlerts } from './PrintAlerts.jsx';
-import { Armchair, BookOpen, CalendarCheck, ChartColumn, ChevronsUpDown, ChefHat, CirclePlus, Clock3, CloudOff, Download, KeyRound, LayoutGrid, LogOut, Megaphone, Package, QrCode, ReceiptText, Settings2, Sun, UserRound, UsersRound, Wallet } from 'lucide-react';
+import { Armchair, BookOpen, CalendarCheck, CalendarHeart, ChartColumn, ChevronsUpDown, ChefHat, CirclePlus, Clock3, CloudOff, Download, KeyRound, LayoutGrid, LogOut, Megaphone, Package, QrCode, ReceiptText, Settings2, Sun, UserRound, UsersRound, Wallet } from 'lucide-react';
 import { BrowserRouter, Navigate, NavLink, Outlet as Slot, Route, Routes, useLocation } from 'react-router-dom';
 import { dropSale, get, getOutlet, listen, outbox, ping, post, sendSales, setOutlet, useData } from './api.js';
 import { App, Ask, chime, clock, Dialog, rupees, useApp, useToasts } from './ui.jsx';
@@ -33,8 +33,8 @@ const NAV = [
 ];
 NAV.splice(-1, 0, ...FEATURES.filter((f) => f.nav).map((f) => [f.nav.path, f.nav.label, f.nav.roles]));
 
-const ICONS = { today: Sun, floor: Armchair, sell: CirclePlus, orders: ReceiptText, kitchen: ChefHat, menu: BookOpen, stock: Package, guests: UserRound, campaigns: Megaphone, 'guest-pages': QrCode, money: Wallet, reports: ChartColumn, team: UsersRound, settings: Settings2, 'my-work': CalendarCheck };
-const GROUPS = [['Service', ['/today', '/floor', '/sell', '/orders', '/kitchen']], ['Manage', ['/menu', '/stock', '/guests', '/guest-pages', '/campaigns', '/team']], ['Business', null]];
+const ICONS = { today: Sun, floor: Armchair, sell: CirclePlus, orders: ReceiptText, kitchen: ChefHat, menu: BookOpen, stock: Package, guests: UserRound, campaigns: Megaphone, subscriptions: CalendarHeart, 'guest-pages': QrCode, money: Wallet, reports: ChartColumn, team: UsersRound, settings: Settings2, 'my-work': CalendarCheck };
+const GROUPS = [['Service', ['/today', '/floor', '/sell', '/orders', '/kitchen']], ['Manage', ['/menu', '/stock', '/guests', '/subscriptions', '/guest-pages', '/campaigns', '/team']], ['Business', null]];
 const groupOf = (path) => GROUPS.find(([, list]) => list?.includes(path))?.[0] || 'Business';
 const ROLE = { owner: 'Owner', manager: 'Manager', cashier: 'Cashier', captain: 'Captain', kitchen: 'Kitchen' };
 

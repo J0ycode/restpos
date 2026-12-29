@@ -38,7 +38,7 @@ export function Bill({ order: o, outlet, qr, slip, copy }) {
       <Pair a="Subtotal" b={rupees(t.subtotal, true)} />
       {itemOff > 0 && <Pair a="Item discounts" b={`-${rupees(itemOff, true)}`} />}
       {t.discount > itemOff && <Pair a={`Discount ${o.discount?.code || ''}`} b={`-${rupees(t.discount - itemOff, true)}`} />}
-      {free && <Pair a={o.noCharge.kind === 'staff' ? 'Staff meal' : 'With our compliments'} b={`-${rupees(t.waived, true)}`} />}
+      {free && <Pair a={{ staff: 'Staff meal', plan: 'Meal plan' }[o.noCharge.kind] || 'With our compliments'} b={`-${rupees(t.waived, true)}`} />}
       {t.redeemed > 0 && <Pair a="Points used" b={`-${rupees(t.redeemed, true)}`} />}
       {t.service > 0 && <Pair a={`Service charge ${o.servicePct}% (optional)`} b={rupees(t.service, true)} />}
       {t.packaging > 0 && <Pair a="Packing" b={rupees(t.packaging, true)} />}

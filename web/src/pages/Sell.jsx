@@ -366,7 +366,7 @@ export default function Sell() {
           {!order && type === 'dinein' && <select aria-label="Table" value={tableId} onChange={(e) => setTableId(e.target.value)}><option value="">Choose a table</option>{tables.data?.map((t) => <option key={t._id} value={t._id}>{t.name} · {t.area}{active.data?.some((o) => o.tableId === t._id && ['open', 'billed'].includes(o.status)) && ' · occupied'}</option>)}</select>}
           {editable && <button type="button" onClick={() => setOpen('customer')}>{customer?.phone ? `${customer.name || 'Guest'} · ${customer.phone}` : 'Add customer'}</button>}
           {editable && kind === 'dinein' && <button type="button" onClick={() => setOpen('covers')}>{guests} {guests === 1 ? 'guest' : 'guests'}</button>}
-          {order?.noCharge?.kind && <p className="mute">{order.noCharge.kind === 'staff' ? 'Staff meal' : 'Guest of the house'}: {order.noCharge.reason} ({order.noCharge.by})</p>}
+          {order?.noCharge?.kind && <p className="mute">{{ staff: 'Staff meal', plan: 'Meal plan' }[order.noCharge.kind] || 'Guest of the house'}: {order.noCharge.reason}{order.noCharge.kind !== 'plan' && ` (${order.noCharge.by})`}</p>}
         </header>
         <div className="lines">
           {!has && <Empty>Tap a dish to add it.</Empty>}
