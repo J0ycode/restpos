@@ -337,3 +337,24 @@ The user asked for this look across the customer frontend, so the store, table o
 - [ ] **Step 2:** Walk through the spec's success criteria in a running app, and report each with what was seen.
 - [ ] **Step 3:** Test a real browser notification on HTTPS or `localhost` with a production build. If no phone is available, say that iPhone and Android were not tested.
 - [ ] **Step 4:** Run `git diff main..HEAD --stat`. Expected: none of the user's three unfinished files appear in the branch's commits.
+
+---
+
+### Task 11: Seafood demo menu and plans
+
+Run this after Task 5 and before Task 6, so the customer pages are built and checked against the right food.
+
+**Files:** Modify `server/src/seed.js`, `web/src/pages/guest/look.jsx` (icon for seafood categories only); Test `server/test/subscriptions.test.js`
+
+The user's restaurant serves seafood meals, biryani, fish fry and similar food. Keep every existing dish and code, because other tests use them. Add:
+- Category `Seafood`, placed after `Starters`. Materials: Seer fish, Prawns, Squid and Crab, in kg, group `Seafood`.
+- Dishes, all `nonveg`, tax 5, station `Kitchen`, no add-ons, with example prices in paise: `SF01` Fish fry 22000; `SF02` Prawn fry 28000; `SF03` Squid roast 26000; `SF04` Fish curry 24000; `SF05` Prawn masala 30000; `SF06` Crab roast 38000; `SF07` Seafood meal 26000, described as "Rice, fish curry, fish fry, thoran and pickle"; in `Rice`, `RC04` Fish biryani 30000 and `RC05` Prawn biryani 34000.
+- Plan `Weekly seafood lunch`: weekly, Monday to Saturday, lunch, 6 meals, 120000.
+- Plan `Monthly seafood lunch and dinner`: monthly, Monday to Saturday, both meals, 48 meals, 880000.
+- Lunch from Monday to Saturday for both plans: Seafood meal, Fish biryani, Fish curry with Jeera rice, Chicken biryani, Seafood meal, Prawn biryani. Dinner for the monthly plan: Fish curry with 3 Tandoori roti, Fish fry with Jeera rice, Prawn masala with 3 Tandoori roti, Fish biryani, Squid roast with Jeera rice, Fish fry with 3 Tandoori roti.
+
+- [ ] **Step 1: Write the failing test** `the demo has seafood plans with a full week of food`: both plans are in `GET /public/store/neem-indiranagar/plans`, and `menuFor` gives dishes for each of their days and meals.
+- [ ] **Step 2: Implement, then run `npm test`.** Expected: PASS. Existing tests that count dishes or categories may need their number changed, and nothing else.
+- [ ] **Step 3: Commit** `Add seafood dishes and meal plans to the demo`.
+
+Never show a picture of a different dish. A dish without its own photo keeps the plain icon.
