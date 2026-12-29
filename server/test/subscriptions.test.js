@@ -744,6 +744,33 @@ test('links open only their own subscription', async () => {
   assert.equal((await pub('POST', `${mineB}/skip`, { date, meal: 'lunch' })).status, 409);
 });
 
+test('the demo has seafood plans with a full week of food', async () => {
+  const lunch = ['SF07', 'RC04', 'SF04 RC03', 'RC02', 'SF07', 'RC05'];
+  const dinner = ['SF04 BR01*3', 'SF01 RC03', 'SF05 BR01*3', 'RC04', 'SF03 RC03', 'SF01 BR01*3'];
+  const demo = {
+    'Weekly seafood lunch': { period: 'weekly', mealCount: 6, price: 120000, meals: { lunch } },
+    'Monthly seafood lunch and dinner': { period: 'monthly', mealCount: 48, price: 880000, meals: { lunch, dinner } },
+  };
+  const page = await ok('guest', 'GET', '/public/store/neem-indiranagar/plans');
+  const codeOf = (id) => items.find((i) => String(i._id) === String(id)).code;
+  for (const [name, { meals, ...terms }] of Object.entries(demo)) {
+    const plan = page.plans.find((p) => p.name === name);
+    assert.ok(plan, `${name} is on sale`);
+    assert.deepEqual({ period: plan.period, mealCount: plan.mealCount, price: plan.price }, terms);
+    assert.deepEqual(plan.weekdays, [1, 2, 3, 4, 5, 6]);
+    assert.deepEqual(plan.meals, Object.keys(meals));
+    for (let ahead = 1; ahead <= 7; ahead++) {
+      const date = later(ahead);
+      const day = new Date(date).getUTCDay();
+      if (!day) continue;
+      for (const [meal, week] of Object.entries(meals)) {
+        const dishes = await S.menuFor(plan._id, date, meal);
+        assert.equal(dishes?.map((d) => codeOf(d.itemId) + (d.qty > 1 ? `*${d.qty}` : '')).join(' '), week[day - 1], `${name}, ${meal}, weekday ${day}`);
+      }
+    }
+  }
+});
+
 test('the plan page lists plans on sale with their weekly menu', async () => {
   const plan = await newPlan();
   const off = await newPlan({ active: false });

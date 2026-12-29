@@ -4,6 +4,8 @@ import { config } from './config.js';
 import { connect, disconnect, init } from './db.js';
 import { hashPassword, istDate, token } from './lib.js';
 import * as M from './models.js';
+// Importing these also registers the subscription tables, so init() creates them.
+import { Plan, PlanMenu } from './services/subscriptions.js';
 
 export async function seed(password) {
   await init();
@@ -18,12 +20,13 @@ export async function seed(password) {
     ['Asha Rao', 'owner', 0, [main._id, second._id]], ['Dev Menon', 'manager', 4500000], ['Farah Khan', 'cashier', 2400000], ['Kiran Das', 'captain', 2000000], ['Tenzin Lama', 'kitchen', 2800000],
   ].map(([name, role, salary, outletIds]) => ({ name, loginId: role, role, salary, outletIds: outletIds || [main._id], passwordHash })));
 
-  const cats = await M.Category.create(['Starters', 'Tandoor', 'Mains', 'Breads', 'Rice', 'Desserts', 'Drinks'].map((name, sort) => ({ outletId, name, sort })));
+  const cats = await M.Category.create(['Starters', 'Seafood', 'Tandoor', 'Mains', 'Breads', 'Rice', 'Desserts', 'Drinks'].map((name, sort) => ({ outletId, name, sort })));
   const cat = (n) => cats.find((c) => c.name === n)._id;
   const mats = await M.Material.create([
     ['Paneer', 'kg', 12, 3, 38000, 'Dairy'], ['Chicken', 'kg', 18, 5, 24000, 'Meat'], ['Basmati rice', 'kg', 40, 10, 11000, 'Dry goods'], ['Wheat flour', 'kg', 30, 8, 4200, 'Dry goods'],
     ['Butter', 'kg', 5, 2, 52000, 'Dairy'], ['Tomato', 'kg', 15, 5, 3500, 'Vegetables'], ['Onion', 'kg', 20, 5, 3000, 'Vegetables'], ['Milk', 'l', 14, 6, 5600, 'Dairy'], ['Black lentils', 'kg', 8, 2, 13000, 'Dry goods'],
     ['Potato', 'kg', 3, 5, 2800, 'Vegetables'], ['Lime', 'pc', 90, 30, 400, 'Vegetables'], ['Water bottle', 'pc', 96, 24, 1200, 'Drinks'],
+    ['Seer fish', 'kg', 10, 3, 70000, 'Seafood'], ['Prawns', 'kg', 8, 2, 55000, 'Seafood'], ['Squid', 'kg', 6, 2, 40000, 'Seafood'], ['Crab', 'kg', 6, 2, 45000, 'Seafood'],
   ].map(([name, unit, stock, minStock, avgCost, group]) => ({ outletId, name, unit, stock, minStock, avgCost, group })));
   const rec = (o) => Object.entries(o).map(([n, qty]) => ({ materialId: mats.find((m) => m.name === n)._id, qty, variant: '' }));
   const [spice, extras] = await M.AddonGroup.create([
@@ -32,11 +35,18 @@ export async function seed(password) {
   ]);
   const dish = (code, name, c, price, diet, station, recipe, more = {}) => ({ outletId, code, name, categoryId: cat(c), price, diet, station, recipe: rec(recipe), taxRate: 5, hsn: '996331', ...more });
   const half = (a, b) => ({ variants: [{ name: 'Half', price: a }, { name: 'Full', price: b }] });
-  await M.Item.create([
+  const items = await M.Item.create([
     dish('ST01', 'Crisp corn kernels', 'Starters', 19000, 'veg', 'Kitchen', {}),
     dish('ST02', 'Potato cumin bites', 'Starters', 17000, 'veg', 'Kitchen', { Potato: 0.2 }),
     dish('ST03', 'Pepper chicken fry', 'Starters', 28000, 'nonveg', 'Kitchen', { Chicken: 0.2, Onion: 0.05 }),
     dish('ST04', 'Masala omelette', 'Starters', 12000, 'egg', 'Kitchen', { Onion: 0.04 }),
+    dish('SF01', 'Fish fry', 'Seafood', 22000, 'nonveg', 'Kitchen', { 'Seer fish': 0.2 }),
+    dish('SF02', 'Prawn fry', 'Seafood', 28000, 'nonveg', 'Kitchen', { Prawns: 0.2, Onion: 0.05 }),
+    dish('SF03', 'Squid roast', 'Seafood', 26000, 'nonveg', 'Kitchen', { Squid: 0.2, Onion: 0.08 }),
+    dish('SF04', 'Fish curry', 'Seafood', 24000, 'nonveg', 'Kitchen', { 'Seer fish': 0.18, Tomato: 0.1, Onion: 0.05 }),
+    dish('SF05', 'Prawn masala', 'Seafood', 30000, 'nonveg', 'Kitchen', { Prawns: 0.2, Tomato: 0.12, Onion: 0.08 }),
+    dish('SF06', 'Crab roast', 'Seafood', 38000, 'nonveg', 'Kitchen', { Crab: 0.35, Onion: 0.08, Tomato: 0.08 }),
+    dish('SF07', 'Seafood meal', 'Seafood', 26000, 'nonveg', 'Kitchen', { 'Basmati rice': 0.15, 'Seer fish': 0.2 }, { description: 'Rice, fish curry, fish fry, thoran and pickle' }),
     dish('TN01', 'Paneer tikka', 'Tandoor', 27000, 'veg', 'Tandoor', { Paneer: 0.18, Onion: 0.05 }),
     dish('TN02', 'Tandoori chicken', 'Tandoor', 26000, 'nonveg', 'Tandoor', { Chicken: 0.4 }, half(26000, 46000)),
     dish('TN03', 'Charred broccoli', 'Tandoor', 25000, 'veg', 'Tandoor', {}),
@@ -50,12 +60,26 @@ export async function seed(password) {
     dish('RC01', 'Vegetable biryani', 'Rice', 24000, 'veg', 'Kitchen', { 'Basmati rice': 0.15 }),
     dish('RC02', 'Chicken biryani', 'Rice', 32000, 'nonveg', 'Kitchen', { 'Basmati rice': 0.15, Chicken: 0.2 }),
     dish('RC03', 'Jeera rice', 'Rice', 16000, 'veg', 'Kitchen', { 'Basmati rice': 0.14 }),
+    dish('RC04', 'Fish biryani', 'Rice', 30000, 'nonveg', 'Kitchen', { 'Basmati rice': 0.15, 'Seer fish': 0.18 }),
+    dish('RC05', 'Prawn biryani', 'Rice', 34000, 'nonveg', 'Kitchen', { 'Basmati rice': 0.15, Prawns: 0.18 }),
     dish('DS01', 'Warm gulab jamun', 'Desserts', 11000, 'veg', 'Kitchen', { Milk: 0.1 }),
     dish('DS02', 'Saffron kulfi', 'Desserts', 13000, 'veg', '', { Milk: 0.15 }),
     dish('DR01', 'Fresh lime soda', 'Drinks', 9000, 'veg', 'Bar', { Lime: 1 }),
     dish('DR02', 'Masala chai', 'Drinks', 5000, 'veg', 'Bar', { Milk: 0.1 }),
     dish('DR03', 'Water bottle', 'Drinks', 3000, 'veg', '', { 'Water bottle': 1 }),
   ]);
+  // The demo meal plans, with the same food every week.
+  const made = (list) => list.map(([code, qty = 1]) => ({ itemId: items.find((i) => i.code === code)._id, variant: '', qty }));
+  // Monday to Saturday, in order.
+  const lunch = [[['SF07']], [['RC04']], [['SF04'], ['RC03']], [['RC02']], [['SF07']], [['RC05']]];
+  const dinner = [[['SF04'], ['BR01', 3]], [['SF01'], ['RC03']], [['SF05'], ['BR01', 3]], [['RC04']], [['SF03'], ['RC03']], [['SF01'], ['BR01', 3]]];
+  for (const [name, period, mealCount, price, week] of [
+    ['Weekly seafood lunch', 'weekly', 6, 120000, { lunch }],
+    ['Monthly seafood lunch and dinner', 'monthly', 48, 880000, { lunch, dinner }],
+  ]) {
+    const plan = await Plan.create({ outletId, name, period, price, taxRate: 5, weekdays: [1, 2, 3, 4, 5, 6], meals: Object.keys(week), mealCount });
+    await PlanMenu.create(Object.entries(week).flatMap(([meal, days]) => days.map((dishes, i) => ({ outletId, planId: plan._id, meal, weekday: i + 1, dishes: made(dishes) }))));
+  }
   const t = (area, list) => list.map(([name, seats]) => ({ outletId, area, name, seats, token: token() }));
   await M.Table.create([
     ...t('Main hall', [['T1', 2], ['T2', 2], ['T3', 4], ['T4', 4], ['T5', 4], ['T6', 6], ['T7', 6], ['T8', 8]]),

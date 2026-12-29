@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { CakeSlice, CookingPot, CupSoda, Heart, Plus, Salad, Sandwich, Soup, UtensilsCrossed, Wheat } from 'lucide-react';
+import { CakeSlice, CookingPot, CupSoda, Fish, Heart, Plus, Salad, Sandwich, Soup, UtensilsCrossed, Wheat } from 'lucide-react';
 import { marked } from '../../../../shared/billing.js';
 import { Diet, rupees } from '../../ui.jsx';
 import burger from './photos/burger.webp';
@@ -14,7 +14,7 @@ export const photoUrl = (id) => `/api/public/photo/${id}`;
 
 // A category without a dish photo borrows one of these pictures only when its name says the same thing.
 const PICTURES = [[/burger/i, burger], [/pizza/i, pizza], [/hot ?dog/i, hotdog], [/wings/i, wings], [/fries/i, fries], [/dessert|cake|sweet/i, dessert], [/shake|soda|soft drink|cold drink|^drinks$|beverage/i, drinks]];
-const ICONS = [[/drink|beverage|juice|\btea|coffee|chai|shake|\bbar\b/i, CupSoda], [/dessert|sweet|cake|\bice\b/i, CakeSlice], [/soup/i, Soup], [/salad/i, Salad], [/bread|naan|roti/i, Wheat], [/burger|sandwich|wrap|roll/i, Sandwich], [/main|curry|rice|biryani|tandoor/i, CookingPot]];
+const ICONS = [[/sea ?food|fish|prawn|squid|crab/i, Fish], [/drink|beverage|juice|\btea|coffee|chai|shake|\bbar\b/i, CupSoda], [/dessert|sweet|cake|\bice\b/i, CakeSlice], [/soup/i, Soup], [/salad/i, Salad], [/bread|naan|roti/i, Wheat], [/burger|sandwich|wrap|roll/i, Sandwich], [/main|curry|rice|biryani|tandoor/i, CookingPot]];
 const find = (list, name) => list.find(([re]) => re.test(name || ''))?.[1];
 
 /** A dish photo, or a plain icon for its category. Never a picture of some other dish. */
