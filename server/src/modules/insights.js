@@ -43,7 +43,7 @@ async function daySummary(outlet, date, s) {
 
   const refunds = returned.flatMap((o) => o.refunds).filter((x) => within(x.at));
   const removed = voided.flatMap((o) => o.lines.filter((l) => l.status === 'void' && within(l.voidedAt || o.createdAt)));
-  const free = await Order.find({ ...mine, status: 'nocharge', 'noCharge.at': during }, 'totals.waived').session(s).lean();
+  const free = await Order.find({ ...mine, status: 'nocharge', 'noCharge.at': during, 'noCharge.kind': { $ne: 'plan' } }, 'totals.waived').session(s).lean();
   const total = (k) => add(sold, (o) => o.totals[k]);
   const tax = (platform, k) => add(sold.filter((o) => AGGREGATORS.includes(o.channel) === platform), (o) => add(o.totals.taxes, (t) => (k === 'vat' ? (t.taxType === 'VAT' ? t.tax : 0) : t[k])));
   return {

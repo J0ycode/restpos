@@ -1,12 +1,12 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { priceLine, TAX_RATES } from '../../../shared/billing.js';
-import { allow, audit, fail, idParam, istDate, parse, publish, token, tx, zDate, zId, zName, zPhone, zText } from '../lib.js';
+import { allow, fail, idParam, istDate, parse, publish, token, tx, zDate, zId, zName, zPhone, zText } from '../lib.js';
 import { AddonGroup, Item, Order } from '../models.js';
 import { logIn } from '../services/orders.js';
 import { endDate, MEALS } from '../services/meal-dates.js';
 import {
-  copyPlan, MealSlot, Plan, PlanMenu, PushDevice, sell, settingsOf, Subscription, SubscriptionSetting,
+  cancelMade, copyPlan, createDueMeals, dayView, MealSlot, Plan, PlanMenu, PushDevice, sell, settingsOf, Subscription, SubscriptionSetting,
 } from '../services/subscriptions.js';
 
 const r = Router();
@@ -106,6 +106,18 @@ r.put('/subscriptions/plans/:id/menu', manager, async (req, res) => {
   if (dishes.length) await PlanMenu.updateOne(key, { $set: { dishes: await checkDishes(req.outletId, dishes) } }, { upsert: true });
   else await PlanMenu.deleteOne(key);
   changed(req);
+  res.json({ ok: true });
+});
+
+/* ---- the day's meals ---- */
+r.get('/subscriptions/day', counter, async (req, res) => {
+  const { date } = parse(z.object({ date: zDate }), req.query);
+  // Opening the page catches up on anything the timer has not made yet.
+  await createDueMeals();
+  res.json(await dayView(req.outletId, date));
+});
+r.post('/subscriptions/slots/:id/cancel', counter, async (req, res) => {
+  await cancelMade(req.outlet, idParam(req), req.user);
   res.json({ ok: true });
 });
 

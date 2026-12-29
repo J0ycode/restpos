@@ -397,7 +397,7 @@ export async function unusualActivity(outletId, from, to, limit) {
     AuditLog.find({ outletId, action: 'Bill reopened', createdAt: during }).lean(),
     AuditLog.find({ outletId, action: 'Bill printed again', createdAt: during }).lean(),
     sql(`SELECT "staffName" AS "_id", count(*) AS "orders" FROM "orders" WHERE ${where(Order, { ...sold, paidAt: during }, params)} GROUP BY 1`, params),
-    Order.find({ outletId, status: 'nocharge', 'noCharge.at': during }, 'number noCharge totals.waived').lean(),
+    Order.find({ outletId, status: 'nocharge', 'noCharge.at': during, 'noCharge.kind': { $ne: 'plan' } }, 'number noCharge totals.waived').lean(),
   ]);
   const events = [];
   for (const o of discounted) {

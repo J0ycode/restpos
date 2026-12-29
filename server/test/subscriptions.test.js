@@ -189,14 +189,16 @@ test('settings must make sense', async () => {
 });
 
 test('ending early shows what is left and refunds nothing', async () => {
-  const { sub, order } = await sold();
+  const { sub, order } = await sold(undefined, { mealCount: 11 });
   await S.MealSlot.create([
     { outletId: main._id, subscriptionId: sub._id, date: '2030-01-07', meal: 'lunch', status: 'made', by: 'x' },
     { outletId: main._id, subscriptionId: sub._id, date: '2030-01-08', meal: 'lunch', status: 'made', by: 'x' },
     { outletId: main._id, subscriptionId: sub._id, date: '2030-01-09', meal: 'lunch', status: 'skipped', by: 'x' },
+    { outletId: main._id, subscriptionId: sub._id, date: '2030-01-10', meal: 'lunch', status: 'made', by: 'x' },
   ]);
   const out = await ok('manager', 'POST', `/subscriptions/${sub._id}/end`);
-  assert.deepEqual(out, { mealsLeft: 4, share: Math.round((315000 * 4) / 6), orderId: String(order._id) });
+  // 315000 × 8 / 11 is 229090.9 paise.
+  assert.deepEqual(out, { mealsLeft: 8, share: 229091, orderId: String(order._id) });
   assert.equal((await S.Subscription.findById(sub._id)).status, 'ended');
   assert.equal((await M.Order.findById(order._id)).refunds.length, 0);
   assert.equal((await call('manager', 'POST', `/subscriptions/${sub._id}/end`)).status, 409);
@@ -233,6 +235,8 @@ test('roles', async () => {
     ['POST', `/subscriptions/${sub._id}/end`, ['manager']],
     ['GET', `/subscriptions/${sub._id}/link`, ['manager', 'cashier']],
     ['POST', `/subscriptions/${sub._id}/link`, ['manager']],
+    ['GET', `/subscriptions/day?date=${lib.istDate()}`, ['manager', 'cashier']],
+    ['POST', `/subscriptions/slots/${sub._id}/cancel`, ['manager', 'cashier']],
   ];
   for (const [method, path, roles] of table) {
     for (const role of ['cashier', 'captain', 'kitchen', 'manager']) {
@@ -242,4 +246,172 @@ test('roles', async () => {
       else assert.equal(status, 403, `${role} ${method} ${path}`);
     }
   }
+});
+
+/* ---- the day's meals ---- */
+const when = (date, time = '09:00') => new Date(`${date}T${time}:00+05:30`);
+const rice = (qty = 1) => [{ itemId: item('RC01'), qty }];
+const setMenu = (plan, date, dishes = rice(), meal = 'lunch') => ok('manager', 'PUT', `/subscriptions/plans/${plan._id}/menu`, { meal, date, dishes });
+const slotsOf = (sub, more) => S.MealSlot.find({ subscriptionId: sub._id, ...more });
+const statusOf = async (sub) => (await S.Subscription.findById(sub._id)).status;
+const view = (date, time) => S.dayView(main._id, date, when(date, time));
+const warned = (day, plan) => day.warnings.filter((w) => w.planName === plan.name).map((w) => w.kind);
+const stop = (sub) => S.Subscription.updateOne({ _id: sub._id }, { status: 'ended' });
+
+test('each due meal is made once', async () => {
+  const date = '2030-02-04';
+  const { plan, sub } = await sold();
+  await setMenu(plan, date, rice(3));
+  const dishes = [{ name: items.find((i) => i.code === 'RC01').name, variant: '', qty: 6 }];
+  assert.deepEqual((await view(date, '08:00')).dishes, dishes);
+  await S.createDueMeals(when(date));
+  await S.createDueMeals(when(date));
+  await Promise.all([S.createDueMeals(when(date)), S.createDueMeals(when(date))]);
+  const slots = await slotsOf(sub);
+  assert.equal(slots.length, 1);
+  assert.equal(slots[0].status, 'made');
+  const orders = await M.Order.find({ 'noCharge.reason': plan.name });
+  assert.equal(orders.length, 1);
+  const [order] = orders;
+  assert.equal(String(slots[0].orderId), String(order._id));
+  assert.equal(order.status, 'nocharge');
+  assert.equal(order.noCharge.kind, 'plan');
+  assert.equal(order.noCharge.by, 'Meal plan');
+  assert.equal(order.totals.total, 0);
+  assert.equal(order.packaging, 0);
+  assert.equal(order.delivery, 0);
+  assert.equal(order.lines[0].qty, 6);
+  const tickets = await ok('kitchen', 'GET', '/kitchen');
+  assert.ok(tickets.some((t) => String(t.orderId) === String(order._id)));
+  const day = await view(date, '10:00');
+  assert.deepEqual(day.dishes, dishes);
+  assert.deepEqual(day.made.map((m) => String(m._id)), [String(slots[0]._id)]);
+  assert.deepEqual(warned(day, plan), []);
+  assert.ok(!day.ending.some((e) => e.planName === plan.name));
+});
+
+test('nothing before 9 AM, catch-up at 2 PM, nothing from 3 PM', async () => {
+  const dates = ['2030-02-11', '2030-02-12', '2030-02-13'];
+  const { plan, sub } = await sold();
+  for (const d of dates) await setMenu(plan, d);
+  await S.createDueMeals(when(dates[0], '08:59'));
+  assert.equal((await slotsOf(sub)).length, 0);
+  await S.createDueMeals(when(dates[1], '14:00'));
+  assert.equal((await slotsOf(sub)).length, 1);
+  await S.createDueMeals(when(dates[2], '15:00'));
+  assert.equal((await slotsOf(sub)).length, 1);
+  const day = await view(dates[2], '15:00');
+  assert.deepEqual(warned(day, plan), ['missed']);
+  assert.deepEqual(day.dishes, []);
+  // Today's missed meals also show while staff look at tomorrow.
+  assert.deepEqual(warned(await S.dayView(main._id, '2030-02-14', when(dates[2], '15:00')), plan).filter((k) => k === 'missed'), ['missed']);
+  const list = await ok('cashier', 'GET', '/subscriptions');
+  assert.equal(list.find((s) => s._id === sub._id).mealsLeft, 5);
+  await stop(sub);
+});
+
+test('a plan sold after a meal time has not missed it', async () => {
+  const past = lib.istDate(new Date(Date.now() - 2 * 86400000));
+  const { plan, order } = await sold({ startDate: past }, { weekdays: [0, 1, 2, 3, 4, 5, 6] });
+  assert.deepEqual(warned(await S.dayView(main._id, past, when(lib.istDate(), '10:00')), plan), []);
+  await M.Order.updateOne({ _id: order._id }, { paidAt: when(past, '08:00') });
+  assert.deepEqual(warned(await S.dayView(main._id, past, when(lib.istDate(), '10:00')), plan), ['missed']);
+});
+
+test('the last meal is made only once', async () => {
+  const date = '2030-02-18';
+  await ok('manager', 'PATCH', '/subscriptions/settings', { dinner: { createAt: '14:00' } });
+  const { plan, sub } = await sold(undefined, { meals: ['lunch', 'dinner'], mealCount: 1 });
+  await setMenu(plan, date);
+  await setMenu(plan, date, rice(), 'dinner');
+  // One meal left is counted once, although lunch and dinner are both due.
+  assert.equal((await view(date, '08:00')).dishes[0].qty, 2);
+  await Promise.all([S.createDueMeals(when(date, '14:30')), S.createDueMeals(when(date, '14:30'))]);
+  assert.equal((await slotsOf(sub)).length, 1);
+  assert.equal(await M.Order.countDocuments({ 'noCharge.reason': plan.name }), 1);
+  assert.equal(await statusOf(sub), 'finished');
+  await ok('manager', 'PATCH', '/subscriptions/settings', { dinner: { createAt: '16:00' } });
+});
+
+test('no menu keeps the meal', async () => {
+  const date = '2030-02-25';
+  const { plan, sub } = await sold();
+  await S.createDueMeals(when(date));
+  assert.equal((await slotsOf(sub)).length, 0);
+  assert.deepEqual(warned(await view(date, '09:00'), plan), ['noMenu']);
+  await setMenu(plan, date);
+  await S.createDueMeals(when(date, '09:01'));
+  assert.equal((await slotsOf(sub)).length, 1);
+});
+
+test('a renamed size stops only its own plan', async (t) => {
+  const date = '2030-03-04';
+  const bad = await sold();
+  const good = await sold();
+  await setMenu(bad.plan, date, [{ itemId: item('TN02'), variant: 'Half', qty: 1 }]);
+  await setMenu(good.plan, date);
+  const { variants } = (await M.Item.findById(item('TN02'))).toObject();
+  await M.Item.updateOne({ _id: item('TN02') }, { variants: variants.map((v) => (v.name === 'Half' ? { ...v, name: 'Small' } : v)) });
+  const errors = t.mock.method(console, 'error', () => {});
+  await S.createDueMeals(when(date));
+  assert.equal((await slotsOf(bad.sub)).length, 0);
+  assert.equal((await slotsOf(good.sub)).length, 1);
+  assert.equal(errors.mock.callCount(), 1);
+  assert.deepEqual(warned(await view(date, '09:00'), bad.plan), ['badDish']);
+  // Without sizes the dish would be cooked as something else, so that stops too.
+  await M.Item.updateOne({ _id: item('TN02') }, { variants: [] });
+  assert.deepEqual(warned(await view(date, '09:00'), bad.plan), ['badDish']);
+  await M.Item.updateOne({ _id: item('TN02') }, { variants });
+  await stop(bad.sub);
+});
+
+test('a sold-out dish is still cooked', async () => {
+  const date = '2030-03-11';
+  const { plan, sub } = await sold();
+  await setMenu(plan, date);
+  await M.Item.updateOne({ _id: item('RC01') }, { available: false });
+  assert.deepEqual(warned(await view(date, '08:00'), plan), ['soldOut']);
+  await S.createDueMeals(when(date));
+  assert.equal((await slotsOf(sub)).length, 1);
+  assert.deepEqual(warned(await view(date, '09:00'), plan), ['soldOut']);
+  await M.Item.updateOne({ _id: item('RC01') }, { available: true });
+});
+
+test('plan meals are not giveaways', async () => {
+  const date = lib.istDate();
+  const { plan, sub } = await sold(undefined, { weekdays: [0, 1, 2, 3, 4, 5, 6] });
+  await setMenu(plan, date);
+  const read = async () => {
+    const { day } = await ok('manager', 'GET', `/insights/day-close?date=${date}`);
+    const activity = await ok('manager', 'GET', `/insights/activity?from=${date}&to=${date}`);
+    return { noCharge: day.noCharge, sales: day.sales, taxes: day.taxes, activity };
+  };
+  const before = await read();
+  await S.createDueMeals(when(date));
+  assert.equal((await slotsOf(sub)).length, 1);
+  assert.ok((await M.Order.findById((await slotsOf(sub))[0].orderId)).totals.waived > 0);
+  assert.deepEqual(await read(), before);
+});
+
+test('cancelling a made meal gives it back', async () => {
+  const date = '2030-03-18';
+  const { plan, sub } = await sold(undefined, { mealCount: 1 });
+  await setMenu(plan, date);
+  await ok('cashier', 'GET', `/subscriptions/day?date=${date}`);
+  await S.createDueMeals(when(date));
+  assert.equal(await statusOf(sub), 'finished');
+  const [slot] = await slotsOf(sub);
+  const url = `/subscriptions/slots/${slot._id}/cancel`;
+  assert.equal((await call('cashier', 'POST', url)).status, 403);
+  assert.equal((await slotsOf(sub))[0].status, 'made');
+  await ok('manager', 'POST', url);
+  assert.equal((await slotsOf(sub))[0].status, 'skipped');
+  assert.equal(await statusOf(sub), 'active');
+  assert.equal((await M.Order.findById(slot.orderId)).status, 'cancelled');
+  assert.equal((await call('manager', 'POST', url)).status, 409);
+  const day = await view(date, '10:00');
+  assert.deepEqual(day.skipped.map((x) => String(x._id)), [String(slot._id)]);
+  assert.ok(day.ending.some((e) => e.planName === plan.name && e.mealsLeft === 1));
+  await S.createDueMeals(when(date, '10:00'));
+  assert.equal((await slotsOf(sub)).length, 1);
 });
