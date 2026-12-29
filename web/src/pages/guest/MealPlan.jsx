@@ -11,6 +11,7 @@ import { useRefresh } from './Waitlist.jsx';
 const addDays = (date, n) => new Date(Date.parse(date) + n * 86400000).toISOString().slice(0, 10);
 // A short name stays on one line.
 const titleOf = (dishes) => dishes.map((x) => (x.name.length < 12 ? x.name.replaceAll(' ', '\u00a0') : x.name)).join(' & ');
+const isWanted = (extra) => ['requested', 'accepted'].includes(extra.status);
 const namesOf = (dishes) => dishes.map((x) => x.name).join(', ');
 
 export function MealPlan() {
@@ -36,9 +37,8 @@ function useManifest(base) {
   }, [base]);
 }
 
-/** Tells the restaurant that the notice about tomorrow was seen, once somebody is looking at the page. */
-function useSeen(notice, base) {
-  const date = notice && !notice.seen ? notice.date : null;
+/** Tells the restaurant that the notice for this date was seen, once somebody is looking at the page. No date means no notice is on screen. */
+function useSeen(date, base) {
   useEffect(() => {
     if (!date) return undefined;
     const tell = () => {
@@ -59,9 +59,10 @@ function Dashboard({ d, base, token, t, picker, stale, reload }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
-  const [fresh] = useState(() => (d.notice && !d.notice.seen ? d.notice.date : null));
-  useManifest(base);
-  useSeen(d.notice, base);
+  // The date of the newest notice that was unseen when it arrived. It stays, so the banner does too after the server says it is seen.
+  const [fresh, setFresh] = useState(null);
+  const unseen = d.notice && !d.notice.seen ? d.notice.date : null;
+  if (unseen && unseen !== fresh) setFresh(unseen);
   const act = async (fn) => {
     if (lock.current) return;
     lock.current = true;
@@ -82,7 +83,9 @@ function Dashboard({ d, base, token, t, picker, stale, reload }) {
   const at = Math.max(0, dates.findIndex((x) => x.date === (dates.some((y) => y.date === picked.date) ? picked.date : dates.find((y) => y.date >= tomorrow)?.date)));
   const day = dates[at];
   const meal = day?.meals.find((m) => m.meal === picked.meal) || day?.meals[0];
-  const news = d.days.filter((x) => x.date === fresh && fresh === tomorrow && x.state === 'due' && x.dishes.length);
+  const news = running ? d.days.filter((x) => x.date === fresh && fresh === tomorrow && x.state === 'due' && x.dishes.length) : [];
+  useManifest(base);
+  useSeen(news.length ? unseen : null, base);
   const call = d.outlet.phone && <a href={`tel:${d.outlet.phone}`}>{t.call} {d.outlet.phone}</a>;
   const pick = (next) => { setError(''); setPicked((p) => ({ ...p, ...next })); };
   const head = <GuestHead title={d.outlet.name} sub={d.plan.name}>{picker}</GuestHead>;
@@ -96,7 +99,7 @@ function Dashboard({ d, base, token, t, picker, stale, reload }) {
     {head}
     {stale && <p className="note bad" role="alert">{stale}</p>}
     {asked && <div className="note"><strong>{t.waitTitle}</strong><p>{t.waitNote}</p></div>}
-    {news.length > 0 && <div className="note" role="status"><strong>{t.tomorrow}: {news.map((x) => (d.plan.meals.length > 1 ? `${t[x.meal]}: ${namesOf(x.dishes)}` : namesOf(x.dishes))).join('. ')}</strong>{news.some((x) => x.open) && <p>{t.cancelUntil(cutoff)}</p>}</div>}
+    <div role="status">{news.length > 0 && <div className="note"><strong>{t.tomorrow}: {news.map((x) => (d.plan.meals.length > 1 ? `${t[x.meal]}: ${namesOf(x.dishes)}` : namesOf(x.dishes))).join('. ')}</strong>{news.some((x) => x.open) && <p>{t.cancelUntil(cutoff)}</p>}</div>}</div>
     {!meal ? <EmptyPlate title={t.noDays}><p className="about">{t.noDaysNote}</p></EmptyPlate> : <Stage t={t} label={t.comingDays} at={at} onPick={(date) => pick({ date })} dishes={meal.dishes} off={meal.state === 'skipped'}
       items={dates.map(({ date, meals }) => {
         const on = meals.filter((m) => m.state !== 'skipped');
@@ -134,26 +137,32 @@ function Dashboard({ d, base, token, t, picker, stale, reload }) {
 function MealActions({ d, base, meal, t, act, busy, error, cutoff, dayBefore, call, onMore }) {
   const slot = { date: meal.date, meal: meal.meal };
   const skipped = meal.state === 'skipped';
-  const extras = d.extras.filter((x) => x.date === meal.date && x.meal === meal.meal && x.status !== 'cancelled');
+  const all = d.extras.filter((x) => x.date === meal.date && x.meal === meal.meal);
+  const extras = all.filter((x) => x.status !== 'cancelled');
+  // Skipping a meal cancels its extras on the server for good.
+  const lost = skipped ? all.filter((x) => x.status === 'cancelled') : [];
+  const warn = meal.open && !skipped && extras.some(isWanted);
   return <>
-    <p role="status" className="state">{d.status === 'requested' ? t.waitDay : skipped ? t.skippedNote : meal.state === 'made' ? t.madeNote : meal.open ? t.openUntil(cutoff, dayBefore) : ''}</p>
+    <p role="status" className="state">{d.status === 'requested' ? t.waitDay : skipped ? [t.skippedNote, lost.length && t.alsoCancelled(lost.map((x) => `${x.qty} × ${x.name}`).join(', ')), lost.length && meal.open && t.undoNoExtras].filter(Boolean).join(' ') : meal.state === 'made' ? t.madeNote : meal.open ? t.openUntil(cutoff, dayBefore) : ''}</p>
     {meal.open && <div className="acts-in">
       {!skipped && <button type="button" key="more" className="primary" aria-haspopup="dialog" onClick={onMore}>{t.askMore}</button>}
       {/* One button that changes its words, so keyboard focus stays on it. */}
-      <button type="button" key="skip" className={skipped ? 'primary' : ''} aria-busy={busy} onClick={() => act(() => post(`${base}/${skipped ? 'unskip' : 'skip'}`, slot))}>{skipped ? t.undo : t.cancelMeal}</button>
+      <button type="button" key="skip" className={skipped ? 'primary' : ''} aria-describedby={warn ? 'drops-extras' : undefined} aria-busy={busy} onClick={() => act(() => post(`${base}/${skipped ? 'unskip' : 'skip'}`, slot))}>{skipped ? t.undo : t.cancelMeal}</button>
     </div>}
+    {warn && <p className="hint" id="drops-extras">{t.dropsExtras}</p>}
     {d.status === 'active' && !meal.open && <p className="closed">{meal.state !== 'made' && t.closedNote(cutoff)} {call}</p>}
     {error && <p className="bad-text" role="alert">{error}</p>}
     {extras.length > 0 && <section className="asked"><h3>{t.yourExtras}</h3><ul>{extras.map((x) => <li key={x._id}>
       <span>{x.qty} × {x.name}{x.variant && ` (${x.variant})`}<small className={x.status}>{t.extraStatus[x.status]}</small></span>
       <Price paise={x.unitPrice * x.qty} />
-      {meal.open && ['requested', 'accepted'].includes(x.status) && <button type="button" aria-label={`${t.takeBack}: ${x.name}`} aria-busy={busy} onClick={() => act(() => post(`${base}/extras/${x._id}/cancel`))}>{t.takeBack}</button>}
+      {meal.open && isWanted(x) && <button type="button" aria-label={`${t.takeBack}: ${x.name}`} aria-busy={busy} onClick={() => act(() => post(`${base}/extras/${x._id}/cancel`))}>{t.takeBack}</button>}
     </li>)}</ul></section>}
   </>;
 }
 
 function MoreForm({ d, base, meal, when, t, reload, onClose }) {
-  const [item, setItem] = useState(null);
+  // The id and not the item, so a new price or a dish that has gone shows after a refresh.
+  const [itemId, setItemId] = useState(null);
   const [variant, setVariant] = useState('');
   const [qty, setQty] = useState(1);
   const [q, setQ] = useState('');
@@ -161,16 +170,18 @@ function MoreForm({ d, base, meal, when, t, reload, onClose }) {
   const [busy, setBusy] = useState(false);
   const tax = d.outlet.taxInclusive ? t.withTax : t.plusTax;
   const find = q.trim().toLowerCase();
+  const item = d.items.find((i) => i._id === itemId);
+  const size = item?.variants.find((v) => v.name === variant);
+  const ready = !!item && (!item.variants.length || !!size);
   const shown = d.items.filter((i) => i === item || !find || i.name.toLowerCase().includes(find));
-  const price = item && (item.variants.find((v) => v.name === variant)?.price ?? item.price);
-  const choose = (i) => { setItem(i); setVariant(i.variants[0]?.name || ''); };
+  const choose = (i) => { setItemId(i._id); setVariant(i.variants[0]?.name || ''); };
   const send = async (e) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || !ready) return;
     setBusy(true);
     setError('');
     try {
-      await post(`${base}/extras`, { date: meal.date, meal: meal.meal, itemId: item._id, variant: variant || undefined, qty });
+      await post(`${base}/extras`, { date: meal.date, meal: meal.meal, itemId: item._id, variant: size?.name, qty });
       await reload();
       onClose();
     } catch (x) {
@@ -191,10 +202,11 @@ function MoreForm({ d, base, meal, when, t, reload, onClose }) {
           {!shown.length && <p className="mute">{t.noMatch}</p>}
         </fieldset>
         <div className="end">
-          {item && <><div className="line-row"><span>{item.name}{variant && ` (${variant})`}</span><Qty t={t} name={item.name} qty={qty} onChange={(n) => setQty(Math.min(20, Math.max(1, n)))} /></div>
-            <div className="sum-row"><span>{t.total}<small>{tax}</small></span><output><Price paise={price * qty} /></output></div></>}
+          {itemId && !item && <p className="bad-text" role="alert">{t.dishGone}</p>}
+          {ready && <><div className="line-row"><span>{item.name}{size && ` (${size.name})`}</span><Qty t={t} name={item.name} qty={qty} onChange={(n) => setQty(Math.min(20, Math.max(1, n)))} /></div>
+            <div className="sum-row"><span>{t.total}<small>{tax}</small></span><output><Price paise={(size?.price ?? item.price) * qty} /></output></div></>}
           {error && <p className="bad-text" role="alert">{error}</p>}
-          <button className="primary" disabled={!item} aria-busy={busy}>{item ? t.sendRequest : t.chooseDish}</button>
+          <button className="primary" disabled={!ready} aria-busy={busy}>{ready ? t.sendRequest : item ? t.chooseFirst : t.chooseDish}</button>
           <p className="hint">{t.extraNote}</p>
         </div>
       </form>}
@@ -210,6 +222,7 @@ function PauseForm({ d, base, t, reload, onClose }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const last = addDays(d.today, 60);
+  const warn = !out && d.extras.some((x) => x.date >= from && x.date <= to && isWanted(x));
   const send = async (e) => {
     e.preventDefault();
     if (busy) return;
@@ -234,6 +247,7 @@ function PauseForm({ d, base, t, reload, onClose }) {
           {out.late.length > 0 && <><strong className="bad-text">{t.pauseLate}</strong>{list(out.late)}</>}
         </>}</div>
         <div className="end">
+          {warn && <p className="hint">{t.pauseDropsExtras}</p>}
           {error && <p className="bad-text" role="alert">{error}</p>}
           {out ? <button type="button" key="go" className="primary" onClick={(e) => { e.preventDefault(); onClose(); }}>{t.done}</button> : <button type="submit" key="go" className="primary" aria-busy={busy}>{t.pauseDo}</button>}
           <p className="hint">{t.pauseBack}</p>

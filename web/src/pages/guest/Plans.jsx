@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { isOffline, post, useData } from '../../api.js';
 import { EmptyPlate, faceOf, GuestHead, Plate, Price, Stage } from './look.jsx';
@@ -35,6 +35,8 @@ function PlanList({ d, slug, t, picker }) {
   const [asking, setAsking] = useState(false);
   // Kept here, so closing the form by mistake loses nothing.
   const [form, setForm] = useState({ name: '', phone: '', address: '', type: 'pickup', portions: 1, startDate: d.startFrom });
+  // The key of the request being sent. It outlives the form, so sending again after a lost reply never makes a second request.
+  const request = useRef({});
   const { outlet, plans } = d;
   const head = <GuestHead title={outlet.name} sub={t.plans}>{picker}</GuestHead>;
   if (!plans.length) return <>{head}<EmptyPlate title={t.noPlans}><p className="about">{t.noPlansNote}</p>{outlet.phone && <a className="button primary" href={`tel:${outlet.phone}`}>{t.call} {outlet.phone}</a>}</EmptyPlate></>;
@@ -59,7 +61,7 @@ function PlanList({ d, slug, t, picker }) {
     </Stage>
     <WeekMenu plan={plan} t={t} />
     <footer>{[outlet.name, outlet.phone].filter(Boolean).join(' · ')}</footer>
-    {asking && <RequestForm {...{ d, slug, plan, tax, form, setForm, t }} onClose={() => setAsking(false)} />}
+    {asking && <RequestForm {...{ d, slug, plan, tax, form, setForm, request, t }} onClose={() => setAsking(false)} />}
   </>;
 }
 
@@ -79,10 +81,8 @@ function WeekMenu({ plan, t }) {
   );
 }
 
-function RequestForm({ d, slug, plan, tax, form, setForm, t, onClose }) {
+function RequestForm({ d, slug, plan, tax, form, setForm, request, t, onClose }) {
   const nav = useNavigate();
-  // One key for each form, so a second tap on a slow phone never makes a second request.
-  const [key] = useState(() => crypto.randomUUID());
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const set = (name) => (e) => setForm((f) => ({ ...f, [name]: e.target.value }));
@@ -91,9 +91,13 @@ function RequestForm({ d, slug, plan, tax, form, setForm, t, onClose }) {
     if (busy) return;
     setBusy(true);
     setError('');
+    // The server ties a key to one plan and one phone number, spaces aside.
+    const about = `${plan._id} ${form.phone.replace(/\s/g, '')}`;
+    if (request.current.about !== about) request.current = { about, key: crypto.randomUUID() };
     try {
       const { address, ...rest } = form;
-      const { token } = await post(`/public/store/${encodeURIComponent(slug)}/plans/${plan._id}/request`, { ...rest, ...(form.type === 'delivery' && { address }), key });
+      const { token } = await post(`/public/store/${encodeURIComponent(slug)}/plans/${plan._id}/request`, { ...rest, ...(form.type === 'delivery' && { address }), key: request.current.key });
+      request.current = {};
       nav(`/my-plan/${token}`, { replace: true });
     } catch (x) {
       setError(isOffline(x) ? t.offline : x.message);
