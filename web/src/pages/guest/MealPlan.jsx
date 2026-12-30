@@ -12,6 +12,8 @@ const addDays = (date, n) => new Date(Date.parse(date) + n * 86400000).toISOStri
 // A short name stays on one line.
 const titleOf = (dishes) => dishes.map((x) => (x.name.length < 12 ? x.name.replaceAll(' ', '\u00a0') : x.name)).join(' & ');
 const isWanted = (extra) => ['requested', 'accepted'].includes(extra.status);
+/** What a meal that is not coming is called, or nothing for one that is. */
+const offText = (t, { state }) => ({ skipped: t.mealCancelled, missed: t.notMade })[state];
 const namesOf = (dishes) => dishes.map((x) => x.name).join(', ');
 
 export function MealPlan() {
@@ -100,16 +102,16 @@ function Dashboard({ d, base, token, t, picker, stale, reload }) {
     {stale && <p className="note bad" role="alert">{stale}</p>}
     {asked && <div className="note"><strong>{t.waitTitle}</strong><p>{t.waitNote}</p></div>}
     <div role="status">{news.length > 0 && <div className="note"><strong>{t.tomorrow}: {news.map((x) => (d.plan.meals.length > 1 ? `${t[x.meal]}: ${namesOf(x.dishes)}` : namesOf(x.dishes))).join('. ')}</strong>{news.some((x) => x.open) && <p>{t.cancelUntil(cutoff)}</p>}</div>}</div>
-    {!meal ? <EmptyPlate title={t.noDays}><p className="about">{t.noDaysNote}</p></EmptyPlate> : <Stage t={t} label={t.comingDays} at={at} onPick={(date) => pick({ date })} dishes={meal.dishes} off={meal.state === 'skipped'}
+    {!meal ? <EmptyPlate title={t.noDays}><p className="about">{t.noDaysNote}</p></EmptyPlate> : <Stage t={t} label={t.comingDays} at={at} onPick={(date) => pick({ date })} dishes={meal.dishes} off={!!offText(t, meal)}
       items={dates.map(({ date, meals }) => {
-        const on = meals.filter((m) => m.state !== 'skipped');
+        const on = meals.filter((m) => !offText(t, m));
         const dishes = (on.length ? on : meals).flatMap((m) => m.dishes);
-        return { key: date, name: dayName(date), note: !on.length ? t.mealCancelled : namesOf(dishes) || t.menuLater, dish: faceOf(dishes), off: !on.length };
+        return { key: date, name: dayName(date), note: !on.length ? offText(t, meals[0]) : namesOf(dishes) || t.menuLater, dish: faceOf(dishes), off: !on.length };
       })}>
-      {day.meals.length > 1 && <div className="picks" role="group" aria-label={dayName(day.date)}>{day.meals.map((m) => <button type="button" key={m.meal} aria-pressed={m === meal} onClick={() => pick({ date: day.date, meal: m.meal })}>{t[m.meal]}{m.state === 'skipped' && <small>{t.mealCancelled}</small>}</button>)}</div>}
+      {day.meals.length > 1 && <div className="picks" role="group" aria-label={dayName(day.date)}>{day.meals.map((m) => <button type="button" key={m.meal} aria-pressed={m === meal} onClick={() => pick({ date: day.date, meal: m.meal })}>{t[m.meal]}{offText(t, m) && <small>{offText(t, m)}</small>}</button>)}</div>}
       <div className="lines-in" key={`${day.date} ${meal.meal}`}>
         <p className="eyebrow">{dayName(day.date)}{day.meals.length < 2 && `, ${t[meal.meal].toLowerCase()}`}</p>
-        <h2 className={`title${namesOf(meal.dishes).length > 28 ? ' long' : ''}${meal.state === 'skipped' ? ' off' : ''}`}>{titleOf(meal.dishes) || t.menuLater}</h2>
+        <h2 className={`title${namesOf(meal.dishes).length > 28 ? ' long' : ''}${offText(t, meal) ? ' off' : ''}`}>{titleOf(meal.dishes) || t.menuLater}</h2>
         {meal.dishes.length > 0 ? <ul className="served-with">{meal.dishes.map((x) => <li key={`${x.name} ${x.variant}`}>{x.diet && <Diet diet={x.diet} />}{x.qty} × {x.name}{x.variant && ` (${x.variant})`}</li>)}</ul> : <p className="about">{t.noMenuNote}</p>}
       </div>
       <MealActions {...{ d, base, meal, t, act, busy, error, cutoff, call }} dayBefore={dayName(addDays(day.date, -1)).replace(/^To/, 'to')} onMore={() => setOpen('more')} />
@@ -143,14 +145,15 @@ function MealActions({ d, base, meal, t, act, busy, error, cutoff, dayBefore, ca
   const lost = skipped ? all.filter((x) => x.status === 'cancelled') : [];
   const warn = meal.open && !skipped && extras.some(isWanted);
   return <>
-    <p role="status" className="state">{d.status === 'requested' ? t.waitDay : skipped ? [t.skippedNote, lost.length && t.alsoCancelled(lost.map((x) => `${x.qty} × ${x.name}`).join(', ')), lost.length && meal.open && t.undoNoExtras].filter(Boolean).join(' ') : meal.state === 'made' ? t.madeNote : meal.open ? t.openUntil(cutoff, dayBefore) : ''}</p>
+    <p role="status" className="state">{d.status === 'requested' ? t.waitDay : meal.state === 'missed' ? t.notMadeNote : skipped ? [meal.byRestaurant ? t.stoppedNote : t.skippedNote, lost.length && t.alsoCancelled(lost.map((x) => `${x.qty} × ${x.name}`).join(', ')), lost.length && meal.open && t.undoNoExtras].filter(Boolean).join(' ') : meal.state === 'made' ? t.madeNote : meal.open ? t.openUntil(cutoff, dayBefore) : ''}</p>
     {meal.open && <div className="acts-in">
       {!skipped && <button type="button" key="more" className="primary" aria-haspopup="dialog" onClick={onMore}>{t.askMore}</button>}
       {/* One button that changes its words, so keyboard focus stays on it. */}
       <button type="button" key="skip" className={skipped ? 'primary' : ''} aria-describedby={warn ? 'drops-extras' : undefined} aria-busy={busy} onClick={() => act(() => post(`${base}/${skipped ? 'unskip' : 'skip'}`, slot))}>{skipped ? t.undo : t.cancelMeal}</button>
     </div>}
     {warn && <p className="hint" id="drops-extras">{t.dropsExtras}</p>}
-    {d.status === 'active' && !meal.open && <p className="closed">{meal.state !== 'made' && t.closedNote(cutoff)} {call}</p>}
+    {/* The time limit is not why these cannot be changed. */}
+    {d.status === 'active' && !meal.open && <p className="closed">{!['made', 'missed'].includes(meal.state) && !meal.byRestaurant && t.closedNote(cutoff)} {call}</p>}
     {error && <p className="bad-text" role="alert">{error}</p>}
     {extras.length > 0 && <section className="asked"><h3>{t.yourExtras}</h3><ul>{extras.map((x) => <li key={x._id}>
       <span>{x.qty} × {x.name}{x.variant && ` (${x.variant})`}<small className={x.status}>{t.extraStatus[x.status]}</small></span>

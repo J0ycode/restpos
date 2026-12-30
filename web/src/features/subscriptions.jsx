@@ -139,6 +139,7 @@ function warningText({ kind, planName, meal, detail }, manager) {
   if (kind === 'noMenu') return [`No food set: ${what}`, `Nothing is cooked for this meal until food is set. ${manager ? 'Set it now.' : 'Ask a manager to set it.'}`, true];
   if (kind === 'badDish') return [`Problem with a dish: ${what}`, `${detail}. This meal cannot be cooked. ${manager ? 'Choose the dish again, or another one.' : 'Ask a manager to change the dish.'}`, true];
   if (kind === 'soldOut') return [`${detail} is sold out: ${what}`, `The meal is paid for, so it still goes to the kitchen. Get the dish in time, or ${manager ? 'choose another one.' : 'ask a manager to choose another one.'}`, true];
+  if (kind === 'refunded') return [`Bill refunded in full, but the plan goes on: ${detail}`, `${planName} is still cooked for ${detail}. ${manager ? 'End the plan under Subscribers' : 'Ask a manager to end the plan'}, or do nothing if you agreed to carry on.`, false];
   const at = detail.lastIndexOf(', ');
   return [`Missed meal: ${detail.slice(0, at)}, ${meal} on ${day(detail.slice(at + 2))}`, `This meal of ${planName} was never sent to the kitchen. It is not used up. Call the customer.`, false];
 }
@@ -329,6 +330,7 @@ function AddSubscriber({ plans, now, onClose, onDone }) {
 
 /* ---- subscribers ---- */
 const SHOW = { now: ['Active and waiting', ['active', 'requested']], over: ['Finished, ended or rejected', ['finished', 'ended', 'rejected']], all: ['Everyone', Object.keys(STATUS)] };
+const Refunded = ({ manager }) => <small className="bad-text" style={{ display: 'block' }}>Bill refunded in full. {manager ? 'End the plan early' : 'Ask a manager to end the plan'}, or carry on if you agreed to.</small>;
 function Subscribers({ now, manager, subs, plans }) {
   const [q, setQ] = useState('');
   const [show, setShow] = useState('now');
@@ -343,6 +345,7 @@ function Subscribers({ now, manager, subs, plans }) {
     const go = (kind) => () => setOpen({ kind, id: s._id });
     return <span className="row end">
       {s.status === 'requested' && <><button type="button" onClick={go('accept')}>Accept</button><button type="button" className="danger" disabled={busy} onClick={() => window.confirm(`Reject the request from ${s.name}? This cannot be undone.`) && act(async () => { await post(`/subscriptions/${s._id}/reject`); subs.reload(); }, 'Request rejected')}>Reject</button></>}
+      {['requested', 'active'].includes(s.status) && <button type="button" onClick={go('edit')}>Edit details</button>}
       {['active', 'finished'].includes(s.status) && <button type="button" onClick={go('meals')}>Meals</button>}
       {s.status !== 'rejected' && <button type="button" onClick={go('link')}>QR and link</button>}
       {s.status === 'active' && manager && <button type="button" className="danger" onClick={go('end')}>End early</button>}
@@ -362,23 +365,47 @@ function Subscribers({ now, manager, subs, plans }) {
     <Loading state={subs}>{() => (cards ? <div className="cards">{rows.length ? rows.map((s) => (
       <article className="card" key={s._id}>
         <div className="spread"><h3>{s.name}</h3><span className={STATUS[s.status][1]}>{STATUS[s.status][0]}</span></div>
-        <p>{s.planName}, {count(s.portions, 'portion')}, {GETS[s.type].toLowerCase()}<br /><strong>{s.mealsLeft} of {count(s.mealCount, 'meal')} left</strong>{s.endDate && `, the last on ${day(s.endDate)}`}</p>
+        <p>{s.planName}, {count(s.portions, 'portion')}, {GETS[s.type].toLowerCase()}<br /><strong>{s.mealsLeft} of {count(s.mealCount, 'meal')} left</strong>{s.endDate && `, the last on ${day(s.endDate)}`}{s.refunded && <Refunded manager={manager} />}</p>
         <div className="row"><Call phone={s.phone} />{actions(s)}</div>
       </article>
     )) : <Empty>{none}</Empty>}</div> : <Table rows={rows} empty={none} cols={[
       { label: 'Name', get: (s) => <>{s.name}<small className="mute" style={{ display: 'block' }}>{s.phone}</small></> },
       { label: 'Plan', get: (s) => <>{s.planName}<small className="mute" style={{ display: 'block' }}>{count(s.portions, 'portion')}, {GETS[s.type].toLowerCase()}</small></> },
-      { label: 'Status', get: (s) => <span className={STATUS[s.status][1]}>{STATUS[s.status][0]}</span> },
+      { label: 'Status', get: (s) => <><span className={STATUS[s.status][1]}>{STATUS[s.status][0]}</span>{s.refunded && <Refunded manager={manager} />}</> },
       { label: 'Meals left', num: true, get: (s) => `${s.mealsLeft} of ${s.mealCount}` },
       { label: 'Last meal', get: (s) => <span style={{ whiteSpace: 'nowrap' }}>{day(s.endDate)}</span> },
       { label: 'Actions', num: true, get: actions },
     ]} />)}</Loading>
     {open?.kind === 'add' && <AddSubscriber {...{ plans: onSale, now }} onClose={close} onDone={subs.reload} />}
     {sub && open.kind === 'accept' && <Accept sub={sub} now={now} onClose={close} onDone={subs.reload} />}
+    {sub && open.kind === 'edit' && <EditDetails sub={sub} onClose={close} onDone={subs.reload} />}
     {sub && open.kind === 'meals' && <Meals {...{ sub, now, manager }} onClose={close} onDone={subs.reload} />}
     {sub && open.kind === 'link' && <PlanLink sub={sub} manager={manager} onClose={close} />}
     {sub && open.kind === 'end' && <EndEarly sub={sub} onClose={close} onDone={subs.reload} />}
   </>;
+}
+
+function EditDetails({ sub, onClose, onDone }) {
+  const [v, setV] = useState({ name: sub.name, phone: sub.phone, type: sub.type, address: sub.address || '' });
+  const { save, busy, error } = useSave();
+  const set = (k) => (e) => setV((x) => ({ ...x, [k]: e.target.value }));
+  const send = () => save(async () => {
+    const { address, ...rest } = v;
+    await patch(`/subscriptions/${sub._id}`, { ...rest, ...(v.type === 'delivery' && { address }) });
+    onDone();
+    onClose();
+  }, 'Details saved');
+  return <Dialog wide title={`Details of ${sub.name}`} onClose={() => busy || onClose()}>
+    <form className="form" onSubmit={(e) => { e.preventDefault(); send(); }}>
+      <p className="mute" style={{ gridColumn: '1 / -1' }}>For meals from now on. Meals already sent to the kitchen keep the old address, so tell the kitchen or the rider yourself. The bill and the customer list do not change.</p>
+      <label className="field"><span>Name</span><input required maxLength={120} autoComplete="off" value={v.name} onChange={set('name')} /></label>
+      <label className="field"><span>Phone</span><input type="tel" required autoComplete="off" value={v.phone} onChange={set('phone')} /></label>
+      <label className="field"><span>Pickup or delivery</span><select value={v.type} onChange={set('type')}>{Object.entries(GETS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+      {v.type === 'delivery' && <label className="field"><span>Delivery address</span><textarea rows="2" required maxLength={300} value={v.address} onChange={set('address')} /></label>}
+      <Refused error={error} />
+      <div className="row end"><Send busy={busy}>Save</Send></div>
+    </form>
+  </Dialog>;
 }
 
 /** One subscriber's meals on one day: skip, bring back, or cancel one that was sent. */

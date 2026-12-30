@@ -9,7 +9,7 @@ import { logIn, outletBySlug } from '../services/orders.js';
 import { addDays, endDate, MEALS } from '../services/meal-dates.js';
 import { knownPushHost } from '../services/push.js';
 import {
-  answerExtra, askExtra, cancelExtra, cancelExtras, cancelMade, checkStart, copyPlan, createDueMeals, dayView, dishItems, extraView, firstStart, MealNotice, MealSlot,
+  answerExtra, askExtra, cancelExtra, cancelExtras, cancelMade, checkStart, copyPlan, correctDetails, createDueMeals, dayView, dishItems, extraView, firstStart, MealNotice, MealSlot,
   namedDishes, oncePerKey, pause, Plan, PlanMenu, planView, PushDevice, saveDevice, sell, settingsOf, skip, Subscription, SubscriptionSetting, unskip,
 } from '../services/subscriptions.js';
 
@@ -134,8 +134,9 @@ const findSub = async (req, session = null) => (await Subscription.findOne({ _id
 
 /** Staff screens never receive the link's token or the request key with a subscription. */
 async function rows(outlet, subs, now = new Date()) {
-  const [settings, slots] = await Promise.all([
+  const [settings, slots, refunded] = await Promise.all([
     settingsOf(outlet), MealSlot.find({ outletId: outlet, subscriptionId: { $in: subs.map((s) => s._id) } }).lean(),
+    Order.find({ outletId: outlet, _id: { $in: subs.filter((s) => s.status === 'active').map((s) => s.orderId) }, status: 'refunded' }, '_id').lean(),
   ]);
   const bySub = Map.groupBy(slots, (s) => String(s.subscriptionId));
   return subs.map((s) => {
@@ -146,6 +147,8 @@ async function rows(outlet, subs, now = new Date()) {
       ...row,
       mealsLeft: s.mealCount - mine.filter((x) => x.status === 'made').length,
       endDate: running ? endDate(s, mine, istDate(now), now, settings) : null,
+      // Its whole bill was paid back, but its meals go on.
+      refunded: s.status === 'active' && refunded.some((o) => String(o._id) === String(s.orderId)),
     };
   });
 }
@@ -171,6 +174,12 @@ r.post('/subscriptions', counter, async (req, res) => {
     return sell(req.outlet, fresh, { mode, ref, total }, req.user);
   });
   res.status(201).json(await row(req, sub));
+});
+r.patch('/subscriptions/:id', counter, async (req, res) => {
+  const { name, phone, address, type } = zSubscriber;
+  const b = parse(z.object({ name, phone, address, type }).partial(), req.body);
+  const { _id } = await findSub(req);
+  res.json(await row(req, await correctDetails(req.outletId, _id, b, req.user)));
 });
 r.post('/subscriptions/:id/accept', counter, async (req, res) => {
   const b = parse(z.object({ ...zPay, startDate: zDay.optional() }), req.body);

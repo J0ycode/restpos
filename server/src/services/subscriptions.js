@@ -272,6 +272,12 @@ export async function cancelMade(outlet, slotId, user) {
   publish(outlet._id, 'data', { path: '/subscriptions' });
 }
 
+/** Whether a meal's time ended without an order or a skip. It is not used up. One from before the plan was paid for was not missed. */
+function wasMissed(sub, slots, date, meal, paidAt, now, settings) {
+  const { until } = windowOf(settings, date, meal);
+  return now >= until && isDue(sub, date, meal) && !slots.some((s) => s.date === date && s.meal === meal) && !(paidAt >= until);
+}
+
 /** What staff need to know about one date: what to cook, what changed and what went wrong. */
 export async function dayView(outletId, date, now = new Date()) {
   const today = istDate(now);
@@ -287,13 +293,13 @@ export async function dayView(outletId, date, now = new Date()) {
   const [devices, history, bills, plans] = await Promise.all([
     PushDevice.find({ outletId }, 'subscriptionId').lean(),
     MealSlot.find({ outletId, subscriptionId: { $in: subs.map((s) => s._id) } }, 'subscriptionId date meal status').lean(),
-    Order.find({ outletId, _id: { $in: subs.map((s) => s.orderId) } }, 'paidAt').lean(),
+    Order.find({ outletId, _id: { $in: subs.map((s) => s.orderId) } }, 'paidAt status').lean(),
     Plan.find({ outletId, _id: { $in: subs.map((s) => s.planId) } }, 'name').lean(),
   ]);
   const byId = new Map(subs.map((s) => [String(s._id), s]));
   const notified = new Set(devices.map((d) => String(d.subscriptionId)));
   const slotsBySub = Map.groupBy(history, (s) => String(s.subscriptionId));
-  const paidAt = new Map(bills.map((o) => [String(o._id), o.paidAt]));
+  const billOf = new Map(bills.map((o) => [String(o._id), o]));
 
   const dishes = new Map();
   const cooked = []; // Every line to be cooked, with its subscription and meal.
@@ -340,7 +346,9 @@ export async function dayView(outletId, date, now = new Date()) {
 
   for (const sub of subs) {
     const mine = slotsBySub.get(String(sub._id)) || [];
+    const bill = billOf.get(String(sub.orderId));
     if (sub.status === 'active') {
+      if (bill?.status === 'refunded') warn('refunded', sub, undefined, sub.name);
       // upcoming leaves out skipped and made meals, ended times and meals beyond the plan's count.
       for (const { meal } of upcoming(sub, mine, today, now, settings).filter((x) => x.date === date)) {
         const menu = await menuLines(sub, meal);
@@ -350,13 +358,9 @@ export async function dayView(outletId, date, now = new Date()) {
     }
     for (const day of new Set([today, past ?? today])) {
       for (const meal of MEALS) {
-        const { until } = windowOf(settings, day, meal);
         const running = sub.status === 'active' || later.some((m) => String(m.subscriptionId) === String(sub._id)
           && (m.date > day || (m.date === day && MEALS.indexOf(m.meal) > MEALS.indexOf(meal))));
-        if (now < until || !running || !isDue(sub, day, meal) || mine.some((s) => s.date === day && s.meal === meal)) continue;
-        // A plan paid for after the meal time has not missed that meal.
-        if (paidAt.get(String(sub.orderId)) >= until) continue;
-        warn('missed', sub, meal, `${sub.name}, ${day}`);
+        if (running && wasMissed(sub, mine, day, meal, bill?.paidAt, now, settings)) warn('missed', sub, meal, `${sub.name}, ${day}`);
       }
     }
   }
@@ -616,6 +620,26 @@ async function addSkip(s, { date, meal }, by, session) {
   await cancelExtras(session, slotOf(s, date, meal));
 }
 
+/** Corrects who a plan is for and how they get it. Its bill, meals already made and the customer records stay as they are. */
+export async function correctDetails(outletId, id, fields, user, now = new Date()) {
+  const out = await tx(async (session) => {
+    const s = await Subscription.findOneAndUpdate(
+      { _id: id, outletId, status: { $in: ['requested', 'active'] } }, { touchedAt: now }, { returnDocument: 'after', session },
+    );
+    if (!s) fail(409, 'This plan is over, so its details can no longer be changed');
+    const changed = Object.keys(fields).filter((k) => fields[k] !== undefined && fields[k] !== (s[k] ?? ''));
+    Object.assign(s, Object.fromEntries(changed.map((k) => [k, fields[k]])));
+    if (s.type === 'delivery' && !s.address) fail(400, 'Add the delivery address');
+    if (!changed.length) return s;
+    await s.save({ session });
+    const bill = s.orderId && await Order.findOne({ _id: s.orderId, outletId }, 'invoiceNo').session(session).lean();
+    await logIn(session, outletId, user, 'Meal plan details changed', `${s.planName}, ${bill?.invoiceNo ?? 'request'}: ${changed.join(', ')}`);
+    return s;
+  });
+  publish(outletId, 'data', { path: '/subscriptions' });
+  return out;
+}
+
 export const skip = (sub, { date, meal }, by, now = new Date()) => change(sub, now, async (s, session, settings) => {
   checkAhead(date, now);
   checkTime(settings, { date, meal }, by, now);
@@ -631,25 +655,32 @@ export const unskip = (sub, { date, meal }, by, now = new Date()) => change(sub,
   if (!slot) return;
   // A meal that had an order was cancelled in the kitchen, and is not made a second time.
   if (slot.status !== 'skipped' || slot.orderId) fail(409, 'This meal cannot be brought back');
+  if (by === 'customer' && slot.by !== 'customer') fail(409, 'The restaurant cancelled this meal. Please call the restaurant to get it back.');
   await slot.deleteOne({ session });
 });
 
-/** Skips every meal of these dates that the customer may still skip, and says which ones it is too late for. */
+/**
+ * Skips every day of these dates that the customer may still skip. The reply counts only meals the plan still has,
+ * and says which ones it is too late for.
+ */
 export async function pause(sub, { from, to }, now = new Date()) {
   if (from > to || from < istDate(now)) fail(400, 'Choose dates from today onwards, in order');
   checkAhead(to, now);
   return change(sub, now, async (s, session, settings) => {
-    const slots = await MealSlot.find({ subscriptionId: s._id, date: { $gte: from, $lte: to } }).session(session).lean();
+    const slots = await MealSlot.find({ subscriptionId: s._id }).session(session).lean();
+    const coming = new Set(upcoming(s, slots, istDate(now), now, settings).map((x) => `${x.date} ${x.meal}`));
     const skipped = [];
     const late = [];
     for (let date = from; date <= to; date = addDays(date, 1)) {
       for (const meal of MEALS.filter((m) => isDue(s, date, m))) {
         const slot = slots.find((x) => x.date === date && x.meal === meal);
         if (slot?.status === 'skipped') continue;
-        if (slot || !isOpen(settings, date, now)) late.push({ date, meal });
-        else {
+        const has = coming.has(`${date} ${meal}`);
+        if (slot || !isOpen(settings, date, now)) {
+          if (slot || has) late.push({ date, meal });
+        } else {
           await addSkip(s, { date, meal }, 'customer', session);
-          skipped.push({ date, meal });
+          if (has) skipped.push({ date, meal });
         }
       }
     }
@@ -750,11 +781,12 @@ const DAYS = 14;
 /** The customer's page. It never holds a phone number or an address. */
 export async function planView(sub, now = new Date()) {
   const today = istDate(now);
-  const [outlet, settings, slots, extras, notice] = await Promise.all([
+  const [outlet, settings, slots, extras, notice, bill] = await Promise.all([
     Outlet.findById(sub.outletId), settingsOf(sub.outletId), MealSlot.find({ subscriptionId: sub._id }).lean(),
     MealExtra.find({ subscriptionId: sub._id, date: { $gte: today } }).sort({ date: 1, meal: -1, createdAt: 1 }).lean(),
     // Only while it is still about tomorrow.
     MealNotice.findOne({ subscriptionId: sub._id, date: addDays(today, 1) }).lean(),
+    Order.findOne({ _id: sub.orderId, outletId: sub.outletId }, 'paidAt').lean(),
   ]);
   const running = ['requested', 'active'].includes(sub.status);
   const coming = new Set((running ? upcoming(sub, slots, today, now, settings) : []).map((x) => `${x.date} ${x.meal}`));
@@ -763,7 +795,8 @@ export async function planView(sub, now = new Date()) {
     const date = addDays(today, n);
     for (const meal of MEALS) {
       const slot = slots.find((s) => s.date === date && s.meal === meal);
-      if (slot || coming.has(`${date} ${meal}`)) shown.push({ date, meal, slot });
+      const missed = sub.status === 'active' && wasMissed(sub, slots, date, meal, bill?.paidAt, now, settings);
+      if (slot || missed || coming.has(`${date} ${meal}`)) shown.push({ date, meal, slot, missed });
     }
   }
   const menus = await Promise.all(shown.map((d) => (d.slot?.status === 'made' ? null : menuFor(sub.planId, d.date, d.meal))));
@@ -772,12 +805,13 @@ export async function planView(sub, now = new Date()) {
     extraItems(outlet, sub.type),
   ]);
   const items = await dishItems(sub.outletId, [...menus.flatMap((m) => m || []), ...orders.flatMap((o) => o.lines)].map((d) => d.itemId));
-  const days = shown.map(({ date, meal, slot }, i) => {
-    const state = slot?.status ?? 'due';
+  const days = shown.map(({ date, meal, slot, missed }, i) => {
+    const state = slot?.status ?? (missed ? 'missed' : 'due');
+    const byRestaurant = state === 'skipped' && slot.by !== 'customer';
     const dishes = state === 'made'
       ? (orders.find((o) => String(o._id) === String(slot.orderId))?.lines || []).filter((l) => l.status !== 'void').map(({ itemId, name, variant, qty }) => ({ name, variant: variant || '', qty, ...faceOf(items.find((i) => String(i._id) === String(itemId))) }))
       : namedDishes(menus[i], items, sub.portions);
-    return { date, meal, dishes, state, open: sub.status === 'active' && state !== 'made' && !slot?.orderId && isOpen(settings, date, now) };
+    return { date, meal, dishes, state, byRestaurant, open: sub.status === 'active' && state !== 'made' && !byRestaurant && !slot?.orderId && isOpen(settings, date, now) };
   });
   const { planName, period, portions, type, weekdays, meals, mealCount, price, startDate } = sub;
   return {

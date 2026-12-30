@@ -257,6 +257,7 @@ test('roles', async () => {
     ['POST', '/subscriptions', ['manager', 'cashier']],
     ['POST', `/subscriptions/${waiting._id}/accept`, ['manager', 'cashier']],
     ['POST', `/subscriptions/${waiting._id}/reject`, ['manager', 'cashier']],
+    ['PATCH', `/subscriptions/${sub._id}`, ['manager', 'cashier']],
     ['POST', `/subscriptions/${sub._id}/end`, ['manager']],
     ['GET', `/subscriptions/${sub._id}/link`, ['manager', 'cashier']],
     ['POST', `/subscriptions/${sub._id}/link`, ['manager']],
@@ -287,6 +288,7 @@ test("another outlet's staff find nothing", async () => {
   const BODIES = {
     'PATCH /subscriptions/plans/:id': { price: 100 },
     'PUT /subscriptions/plans/:id/menu': { meal: 'lunch', weekday: 1, dishes: [] },
+    'PATCH /subscriptions/:id': { name: 'Changed' },
     'POST /subscriptions/:id/accept': { mode: 'cash', startDate: later() },
     'POST /subscriptions/:id/skip': { date: later(), meal: 'lunch' },
     'POST /subscriptions/:id/unskip': { date: later(), meal: 'lunch' },
@@ -307,7 +309,7 @@ test("another outlet's staff find nothing", async () => {
   // Read from the router, so a route added later is checked too.
   const { default: router } = await import('../src/modules/subscriptions.js');
   const routes = router.stack.map((l) => l.route).filter((x) => x?.path.includes(':id')).flatMap((x) => Object.keys(x.methods).map((m) => [m.toUpperCase(), x.path]));
-  assert.ok(routes.length >= 13, `${routes.length} routes`);
+  assert.ok(routes.length >= 14, `${routes.length} routes`);
   for (const [method, path] of routes) {
     const url = PATHS[path]?.(ours) ?? path.replace(':id', sub._id);
     const body = method === 'GET' ? undefined : BODIES[`${method} ${path}`] ?? {};
@@ -683,8 +685,25 @@ test('skip and undo stop at the cutoff', async () => {
   await assert.rejects(S.skip(sub, slot, STAFF.name, when(slot.date, '09:00')), { status: 409 });
   await S.skip(sub, slot, STAFF.name, when(slot.date, '08:59'));
   await assert.rejects(S.unskip(sub, slot, 'customer', late), { status: 409 });
-  await S.unskip(sub, slot, 'customer', early);
+  // What the restaurant cancelled, only the restaurant brings back.
+  await assert.rejects(S.unskip(sub, slot, 'customer', early), { status: 409, message: /restaurant cancelled this meal/ });
+  assert.equal((await slotsOf(sub)).length, 1);
+  await S.unskip(sub, slot, STAFF.name, early);
   assert.equal((await slotsOf(sub)).length, 0);
+});
+
+test('the dashboard says who cancelled a meal, without a name', async () => {
+  const { sub } = await named('Two Cancels');
+  const mine = await mineOf(sub);
+  await ok('cashier', 'POST', `/subscriptions/${sub._id}/skip`, { date: later(3), meal: 'lunch' });
+  await ok('guest', 'POST', `${mine}/skip`, { date: later(4), meal: 'lunch' });
+  assert.equal((await pub('POST', `${mine}/unskip`, { date: later(3), meal: 'lunch' })).status, 409);
+  const view = await ok('guest', 'GET', mine);
+  const day = (n) => { const { state, open, byRestaurant } = view.days.find((d) => d.date === later(n)); return [state, open, byRestaurant]; };
+  assert.deepEqual([day(3), day(4), day(5)], [['skipped', false, true], ['skipped', true, false], ['due', true, false]]);
+  const [{ by }] = await slotsOf(sub, { date: later(3) });
+  assert.ok(!JSON.stringify(view).includes(by));
+  await ok('guest', 'POST', `${mine}/unskip`, { date: later(4), meal: 'lunch' });
 });
 
 test('a skipped meal is not made and the end date moves', async () => {
@@ -734,6 +753,94 @@ test('a pause skips what it still can', async () => {
   const mine = await mineOf(sub);
   assert.equal((await pub('POST', `${mine}/pause`, { from: later(), to: later(61) })).status, 400);
   assert.equal((await ok('guest', 'POST', `${mine}/pause`, { from: later(), to: later(3) })).skipped.length, 2);
+});
+
+test('a pause counts only the meals the plan still has', async () => {
+  const { sub } = await named('Short Plan', undefined, { mealCount: 3 });
+  const now = when('2030-05-05', '20:30');
+  // The first day is too late, so two of the three meals can be cancelled. Every day is still skipped, or the meals would move into the pause.
+  const out = await S.pause(sub, { from: '2030-05-06', to: '2030-05-15' }, now);
+  assert.deepEqual(out, { skipped: ['2030-05-07', '2030-05-08'].map((date) => ({ date, meal: 'lunch' })), late: [{ date: '2030-05-06', meal: 'lunch' }] });
+  assert.equal((await slotsOf(sub)).length, 9);
+  const { sub: over } = await named('Nearly Over', undefined, { mealCount: 1 });
+  assert.deepEqual(await S.pause(over, { from: '2030-05-20', to: '2030-05-21' }, now), { skipped: [], late: [] });
+});
+
+test('a missed meal shows on the dashboard until the day is over, and stays in the plan', async () => {
+  const date = '2030-05-27';
+  const { plan, sub, order } = await named('Unlucky', undefined, { meals: ['lunch', 'dinner'], mealCount: 5 });
+  await setMenu(plan, date);
+  await startsOn(sub, date);
+  const mine = await live(sub);
+  const shown = async (time) => { const v = await S.planView(mine, when(date, time)); return [v.mealsLeft, ...v.days.filter((d) => d.date === date).map((d) => `${d.meal} ${d.state} ${d.open} ${d.dishes.length}`)]; };
+  assert.deepEqual(await shown('14:59'), [5, 'lunch due false 1', 'dinner due false 0']);
+  assert.deepEqual(await shown('15:00'), [5, 'lunch missed false 1', 'dinner due false 0']);
+  assert.deepEqual(await shown('22:00'), [5, 'lunch missed false 1', 'dinner missed false 0']);
+  // Nobody missed a meal from before they paid.
+  await M.Order.updateOne({ _id: order._id }, { paidAt: when(date, '16:00') });
+  assert.deepEqual(await shown('17:00'), [5, 'dinner due false 0']);
+  await stop(sub);
+});
+
+test('staff correct the details of a subscriber', async () => {
+  const [date, next] = ['2030-05-28', '2030-05-29'];
+  const { plan, sub, order } = await named('Old Name', { type: 'delivery', address: '1 Old Road' });
+  const other = await named('Other Person', { type: 'delivery', address: '7 Their Road' });
+  for (const d of [date, next]) await setMenu(plan, d);
+  await S.createDueMeals(when(date));
+  const url = `/subscriptions/${sub._id}`;
+  const people = async () => (await M.Customer.find({ _id: { $in: [sub.customerId, other.sub.customerId] } }).sort({ _id: 1 }).lean()).map(({ updatedAt, ...c }) => c);
+  const bill = async () => JSON.stringify(await M.Order.findById(order._id).lean());
+  const before = { people: await people(), bill: await bill() };
+  assert.equal(before.people.length, 2);
+  const edit = (body, role = 'cashier') => call(role, 'PATCH', url, body);
+  const logs = () => M.AuditLog.find({ outletId: main._id, action: 'Meal plan details changed' }).lean();
+
+  for (const bad of [{ phone: '12' }, { name: ' ' }, { type: 'dinein' }, { type: 'delivery', address: '' }, { address: '' }]) assert.equal((await edit(bad)).status, 400, JSON.stringify(bad));
+  const saved = await ok('cashier', 'PATCH', url, { name: 'New Name', phone: other.sub.phone, address: '2 New Road', type: 'delivery', portions: 9, price: 1 });
+  assert.deepEqual([saved.name, saved.phone, saved.address, saved.portions, saved.price, saved.status], ['New Name', other.sub.phone, '2 New Road', sub.portions, sub.price, 'active']);
+  assert.ok(!('token' in saved) && !('requestKey' in saved));
+  const [log, ...more] = await logs();
+  assert.equal(more.length, 0);
+  assert.equal(log.detail, `${plan.name}, ${order.invoiceNo}: name, phone, address`);
+  // Saving the same again changes and records nothing.
+  await ok('manager', 'PATCH', url, { name: 'New Name' });
+  assert.equal((await logs()).length, 1);
+
+  assert.equal(String((await live(sub)).customerId), String(sub.customerId));
+  assert.equal(await bill(), before.bill);
+  await S.createDueMeals(when(next));
+  assert.deepEqual(await people(), before.people);
+  const addresses = [];
+  for (const d of [date, next]) addresses.push((await M.Order.findById((await slotsOf(sub, { date: d }))[0].orderId)).customer.address);
+  assert.deepEqual(addresses, ['1 Old Road', '2 New Road']);
+
+  // A request can be corrected too. A delivery needs an address, also when only the type changes.
+  const waiting = await asked(plan);
+  const ofWaiting = `/subscriptions/${waiting._id}`;
+  assert.equal((await call('cashier', 'PATCH', ofWaiting, { type: 'delivery' })).status, 400);
+  assert.equal((await ok('cashier', 'PATCH', ofWaiting, { type: 'delivery', address: '3 Lake View' })).type, 'delivery');
+  assert.equal((await logs()).find((l) => l.detail.includes('request')).detail, `${plan.name}, request: address, type`);
+  await ok('cashier', 'POST', `${ofWaiting}/reject`);
+  for (const status of ['rejected', 'finished', 'ended']) {
+    await S.Subscription.updateOne({ _id: waiting._id }, { status });
+    assert.equal((await call('manager', 'PATCH', ofWaiting, { name: 'Nobody' })).status, 409, status);
+  }
+  await stop(sub);
+});
+
+test('a plan whose bill was refunded in full is pointed out, and goes on', async () => {
+  const { plan, sub, order } = await named('Refunded');
+  const kinds = async () => warned(await S.dayView(main._id, later()), plan).filter((k) => k !== 'noMenu');
+  const listed = async () => (await ok('cashier', 'GET', '/subscriptions')).find((s) => s._id === String(sub._id)).refunded;
+  const refund = (amount) => ok('manager', 'POST', `/orders/${order._id}/refund`, { amount, mode: 'cash', reason: `Back ${amount}` });
+  await refund(100);
+  assert.deepEqual([await kinds(), await listed()], [[], false]);
+  await refund(order.totals.total - 100);
+  assert.deepEqual([await kinds(), await listed(), await statusOf(sub)], [['refunded'], true, 'active']);
+  assert.equal((await S.dayView(main._id, later())).warnings.find((w) => w.kind === 'refunded').detail, 'Refunded');
+  await ok('manager', 'POST', `/subscriptions/${sub._id}/end`);
+  assert.deepEqual([await kinds(), await listed()], [[], false]);
 });
 
 test('an accepted extra is charged at the price shown', async () => {
