@@ -236,11 +236,12 @@ const linkView = ({ token: t }) => ({ token: t ?? null, path: t ? `/my-plan/${t}
 r.get('/subscriptions/:id/link', counter, async (req, res) => res.json(linkView(await findSub(req))));
 r.post('/subscriptions/:id/link', manager, async (req, res) => {
   const sub = await tx(async (session) => {
+    const now = new Date();
+    // The request key stays, so a sale that is sent again is still answered with this one and not billed twice.
     const s = await Subscription.findOneAndUpdate(
-      { _id: idParam(req), outletId: req.outletId }, { token: token(), requestKey: null, touchedAt: new Date() }, { returnDocument: 'after', session },
+      { _id: idParam(req), outletId: req.outletId }, { token: token(), linkReplacedAt: now, touchedAt: now }, { returnDocument: 'after', session },
     );
     if (!s) fail(404, 'Subscription not found');
-    // The request key goes too: sending the original request again would otherwise return the new link.
     // Whoever had the old link must not keep getting notices.
     await PushDevice.deleteMany({ subscriptionId: s._id }, { session });
     await logIn(session, req.outletId, req.user, 'Meal plan link replaced', `${s.planName} for ${s.name}`);
@@ -299,6 +300,8 @@ publicRouter.post('/public/store/:slug/plans/:id/request', requestLimit, async (
     publish(outlet._id, 'call', { label: `${saved.name} asked for the ${saved.planName} plan` });
     return saved;
   });
+  // Whoever sends the original request again, from a lost phone for one, must not get the new link.
+  if (sub.linkReplacedAt) fail(409, 'This request was already sent, and its link was replaced. Please ask the restaurant for the new one.');
   res.status(201).json({ token: sub.token });
 });
 

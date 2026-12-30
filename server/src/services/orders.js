@@ -21,10 +21,18 @@ export function recalc(order) {
 
 /** Things that follow an order, such as printers and payment pages. They run after it is saved and never hold it up. */
 const followers = [];
+const working = new Set();
 export const onOrderChange = (fn) => followers.push(fn);
 export function orderChanged(outlet, order) {
   publish(outlet._id, 'order', { id: String(order._id) });
-  for (const fn of followers) fn(outlet, order).catch((e) => console.error('After an order changed:', e.message));
+  for (const fn of followers) {
+    const work = fn(outlet, order).catch((e) => console.error('After an order changed:', e.message)).finally(() => working.delete(work));
+    working.add(work);
+  }
+}
+/** Waits for that work. A command that ends by itself calls this before it closes the database. */
+export async function followersDone() {
+  while (working.size) await Promise.all(working);
 }
 
 /** Load an order, change it and save it as one transaction. */

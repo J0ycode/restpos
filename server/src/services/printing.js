@@ -24,9 +24,9 @@ export const sawHelper = (outletId) => seen.set(String(outletId), Date.now());
 export const helperSeenAt = (outletId) => seen.get(String(outletId)) || null;
 export const helperRuns = (outletId) => Date.now() - (helperSeenAt(outletId) || 0) < 30000;
 
-export async function addJob(outlet, printer, { key, label, data, status = 'waiting', error }) {
+export async function addJob(outlet, printer, { key, label, data, status = 'waiting', error, createdAt }) {
   try {
-    await PrintJob.create({ outletId: outlet._id, key, name: printer.name, host: printer.host, label, data, status, error });
+    await PrintJob.create({ outletId: outlet._id, key, name: printer.name, host: printer.host, label, data, status, error, createdAt });
   } catch (e) {
     if (isDuplicate(e)) return;
     throw e;
@@ -43,16 +43,21 @@ export async function printAlerts(outletId) {
 /** An id begins with the second it was made. */
 const addedAt = (id) => parseInt(id.slice(0, 8), 16) * 1000;
 const nameOf = (o) => o.tableName || `#${o.number}`;
+/** Whether a ticket already came out of some printer, or staff cleared it. */
+const printedBefore = (outlet, ticket) => PrintJob.exists({ outletId: outlet._id, key: new RegExp(`^${ticket.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}`), status: { $in: ['done', 'cleared'] } });
 
 export async function printKot(outlet, order, kotNo, { copy = false, status, error } = {}) {
   const lines = ticketLines(order, kotNo);
   for (const station of new Set(lines.map((l) => l.station))) {
+    // Ticket numbers start again each day, and stay with the food when orders are merged or split.
+    const ticket = `kot:${istDate(lines[0].sentAt)}:${kotNo}:${station}:`;
+    // Another printer may have been given this station since, and must not print the food again.
+    if (!copy && await printedBefore(outlet, ticket)) continue;
     for (const p of outlet.printers.filter((x) => x.use === station)) {
       // A printer added just now must not print food that was sent before it was there.
       if (!copy && addedAt(p._id) > lines[0].sentAt) continue;
-      // Ticket numbers start again each day, and stay with the food when orders are merged or split.
-      const key = copy ? undefined : `kot:${istDate(lines[0].sentAt)}:${kotNo}:${station}:${p._id}`;
-      await addJob(outlet, p, { key, status, error, label: `Kitchen ticket ${kotNo} for ${nameOf(order)}`, data: kotSlip(order, kotNo, station, { width: p.width, copy }) });
+      // A ticket found late has already waited since its food was sent.
+      await addJob(outlet, p, { ...(!copy && { key: `${ticket}${p._id}`, createdAt: lines[0].sentAt }), status, error, label: `Kitchen ticket ${kotNo} for ${nameOf(order)}`, data: kotSlip(order, kotNo, station, { width: p.width, copy }) });
     }
   }
 }
@@ -67,10 +72,13 @@ export async function printBill(outlet, order, copy) {
 // The till printed a paper ticket for a sale made offline. If it did not say so, staff decide, because the food may be long gone.
 const OFFLINE = { paper: { status: 'done' }, check: { status: 'failed', error: 'Sold offline. Ask the kitchen before printing it.' } };
 
+// As long as a ticket may wait for its printer, and longer than the time between two runs of a schedule.
+const LOOK_BACK = 30 * 60000;
+
 /** New kitchen tickets print by themselves. Doing this twice is safe, because each ticket has its own key. */
 async function printNew(outlet, order) {
   if (!outlet.printers?.some((p) => p.use !== BILLS)) return;
-  const since = Date.now() - 10 * 60000;
+  const since = Date.now() - LOOK_BACK;
   const fresh = new Set(order.lines.filter((l) => l.kotNo && l.sentAt >= since && l.status !== 'void').map((l) => l.kotNo));
   for (const kotNo of fresh) await printKot(outlet, order, kotNo, OFFLINE[order.offline]);
 }
@@ -79,7 +87,11 @@ onOrderChange(printNew);
 /** Finds tickets that were saved but never queued, such as when the server stopped at that moment. */
 export async function findMissed() {
   for (const outlet of await Outlet.find({ 'printers.0': { $exists: true } })) {
-    const since = new Date(Date.now() - 10 * 60000);
-    for (const order of await Order.find({ outletId: outlet._id, 'lines.sentAt': { $gte: since } })) await printNew(outlet, order);
+    try {
+      const since = new Date(Date.now() - LOOK_BACK);
+      for (const order of await Order.find({ outletId: outlet._id, 'lines.sentAt': { $gte: since } })) await printNew(outlet, order);
+    } catch (e) {
+      console.error(`Kitchen tickets of outlet ${outlet._id}:`, e.message);
+    }
   }
 }

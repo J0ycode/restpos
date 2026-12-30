@@ -12,9 +12,9 @@ const PASSWORD = 'test-password-123';
 let db, server, base, M, S, P, lib, main, second, items, planNo = 0;
 const jars = {};
 
-async function call(role, method, path, body) {
+async function call(role, method, path, body, outlet = main) {
   const res = await fetch(base + path, {
-    method, headers: { 'Content-Type': 'application/json', cookie: jars[role] || '', 'x-outlet': String(main?._id || '') }, body: body && JSON.stringify(body),
+    method, headers: { 'Content-Type': 'application/json', cookie: jars[role] || '', 'x-outlet': String(outlet?._id || '') }, body: body && JSON.stringify(body),
   });
   return { status: res.status, body: await res.json(), cookie: res.headers.get('set-cookie') };
 }
@@ -227,6 +227,18 @@ test('a replaced link drops the old one and its devices', async () => {
   assert.equal(await S.PushDevice.countDocuments({ subscriptionId: sub._id }), 0);
 });
 
+test('a sale sent again after its link was replaced is still one bill', async () => {
+  const plan = await newPlan();
+  const body = buy(plan, { key: crypto.randomUUID(), phone: '9822200077' });
+  const sub = await ok('cashier', 'POST', '/subscriptions', body);
+  const { token } = await ok('manager', 'POST', `/subscriptions/${sub._id}/link`);
+  const again = await ok('cashier', 'POST', '/subscriptions', body);
+  assert.equal(again._id, sub._id);
+  assert.ok(!JSON.stringify(again).includes(token) && !('requestKey' in again));
+  assert.equal(await M.Order.countDocuments({ 'lines.name': plan.name }), 1);
+  assert.equal(await S.Subscription.countDocuments({ planId: plan._id }), 1);
+});
+
 test('roles', async () => {
   const plan = await newPlan();
   const { sub } = await sold();
@@ -259,6 +271,55 @@ test('roles', async () => {
       else assert.equal(status, 403, `${role} ${method} ${path}`);
     }
   }
+});
+
+test("another outlet's staff find nothing", async () => {
+  const PATHS = {
+    '/subscriptions/plans/:id': (x) => `/subscriptions/plans/${x.plan._id}`,
+    '/subscriptions/plans/:id/menu': (x) => `/subscriptions/plans/${x.plan._id}/menu`,
+    '/subscriptions/slots/:id/cancel': (x) => `/subscriptions/slots/${x.slot._id}/cancel`,
+    '/subscriptions/extras/:id/accept': (x) => `/subscriptions/extras/${x.extra._id}/accept`,
+    '/subscriptions/extras/:id/reject': (x) => `/subscriptions/extras/${x.extra._id}/reject`,
+    '/subscriptions/:id/accept': (x) => `/subscriptions/${x.waiting._id}/accept`,
+    '/subscriptions/:id/reject': (x) => `/subscriptions/${x.waiting._id}/reject`,
+  };
+  // Correct bodies, so only the outlet can be the reason for a refusal.
+  const BODIES = {
+    'PATCH /subscriptions/plans/:id': { price: 100 },
+    'PUT /subscriptions/plans/:id/menu': { meal: 'lunch', weekday: 1, dishes: [] },
+    'POST /subscriptions/:id/accept': { mode: 'cash', startDate: later() },
+    'POST /subscriptions/:id/skip': { date: later(), meal: 'lunch' },
+    'POST /subscriptions/:id/unskip': { date: later(), meal: 'lunch' },
+  };
+  const { plan, sub } = await sold(undefined, { weekdays: [0, 1, 2, 3, 4, 5, 6] });
+  const waiting = await asked(plan);
+  await ok('manager', 'PUT', `/subscriptions/plans/${plan._id}/menu`, { meal: 'lunch', weekday: 1, dishes: [{ itemId: item('RC01'), qty: 1 }] });
+  const slot = await S.MealSlot.create({ outletId: main._id, subscriptionId: sub._id, date: later(3), meal: 'lunch', status: 'made', by: 'x', orderId: sub.orderId });
+  const extra = await S.MealExtra.create({ outletId: main._id, subscriptionId: sub._id, date: later(4), meal: 'lunch', itemId: item('RC01'), variant: '', qty: 1, name: 'Rice', unitPrice: 100 });
+  const ours = { plan, sub, waiting, slot, extra };
+  const passwordHash = await lib.hashPassword(PASSWORD);
+  for (const role of ['manager', 'cashier']) {
+    await M.User.create({ name: `Other ${role}`, loginId: `other-${role}`, role, outletIds: [second._id], passwordHash });
+    jars[`other-${role}`] = (await call(`other-${role}`, 'POST', '/login', { loginId: `other-${role}`, password: PASSWORD })).cookie.split(';')[0];
+  }
+  const state = async () => JSON.stringify(await Promise.all([S.Plan, S.PlanMenu, S.Subscription, S.MealSlot, S.MealExtra, M.Order].map((X) => X.find({ outletId: main._id }).sort({ _id: 1 }).lean())));
+  const before = await state();
+  // Read from the router, so a route added later is checked too.
+  const { default: router } = await import('../src/modules/subscriptions.js');
+  const routes = router.stack.map((l) => l.route).filter((x) => x?.path.includes(':id')).flatMap((x) => Object.keys(x.methods).map((m) => [m.toUpperCase(), x.path]));
+  assert.ok(routes.length >= 13, `${routes.length} routes`);
+  for (const [method, path] of routes) {
+    const url = PATHS[path]?.(ours) ?? path.replace(':id', sub._id);
+    const body = method === 'GET' ? undefined : BODIES[`${method} ${path}`] ?? {};
+    assert.equal((await call('other-manager', method, url, body, second)).status, 404, `manager ${method} ${path}`);
+    // A cashier is stopped by the role on some routes, and by the outlet on the others.
+    assert.ok([403, 404].includes((await call('other-cashier', method, url, body, second)).status), `cashier ${method} ${path}`);
+    // Naming this outlet instead does not help.
+    assert.equal((await call('other-manager', method, url, body)).status, 403, `manager in this outlet, ${method} ${path}`);
+  }
+  assert.equal(await state(), before);
+  await extra.deleteOne();
+  await stop(sub);
 });
 
 /* ---- the day's meals ---- */
@@ -549,7 +610,9 @@ test('a request cooks and bills nothing until accepted', async () => {
   // A replaced link cannot be had again by sending the original request once more, from a lost phone for one.
   const { token: next } = await ok('manager', 'POST', `/subscriptions/${sub._id}/link`);
   const replay = await ask(plan, original);
-  assert.ok(!JSON.stringify(replay.body).includes(next), 'the replay gave out the new link');
+  assert.equal(replay.status, 409);
+  assert.ok(!('token' in replay.body) && !JSON.stringify(replay.body).includes(next), 'the replay gave out the new link');
+  assert.equal(await S.Subscription.countDocuments({ planId: plan._id }), 1);
   assert.equal(String((await S.Subscription.findOne({ token: next }))._id), String(sub._id));
   assert.equal((await ok('guest', 'GET', `/public/plan/${next}`)).status, 'active');
 });
@@ -1166,8 +1229,8 @@ const runDue = (env) => new Promise((resolve) => {
   }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr }));
 });
 
-test('one run from the command line makes the meals', async (t) => {
-  // The command uses the real time, so this outlet's times cover the whole day. Settings like these can only be written here.
+/** The command uses the real time, so this outlet's times cover the whole day. Settings like these can only be written here. */
+const wholeDay = async (t) => {
   const settings = await S.settingsOf(main._id);
   const before = { notifyAt: settings.notifyAt, cutoff: settings.cutoff, lunch: { createAt: settings.lunch.createAt, createUntil: settings.lunch.createUntil } };
   await S.SubscriptionSetting.updateOne({ outletId: main._id }, { notifyAt: '00:00', cutoff: '24:00', lunch: { createAt: '00:00', createUntil: '24:00' } });
@@ -1177,6 +1240,10 @@ test('one run from the command line makes the meals', async (t) => {
     await S.SubscriptionSetting.updateOne({ outletId: main._id }, before);
     await M.Outlet.updateOne({ _id: main._id }, { printers: [] });
   });
+};
+
+test('one run from the command line makes the meals', async (t) => {
+  await wholeDay(t);
   const today = lib.istDate();
   const dueToday = async (name) => {
     const { plan, sub } = await named(name);
@@ -1217,6 +1284,83 @@ test('the command ends with 1 and keeps the database address to itself when it c
     assert.match(run.output, /Meal plan run failed/);
     assert.doesNotMatch(run.output, /s3cret-word/);
   }
+});
+
+test('a step of the command that fails does not stop the others, and every ticket is queued before it ends', async (t) => {
+  await wholeDay(t);
+  const { plan, sub } = await named('Half Broken');
+  const today = lib.istDate();
+  for (const days of [0, 1, 2]) await setMenu(plan, addDays(today, days));
+  await startsOn(sub, today);
+  // Breaks the end of the first step and all of the second, and makes the printer queue slow.
+  const breakIt = `
+    const url = (f) => new URL(f, ${JSON.stringify(new URL('../src/', import.meta.url).href)}).href;
+    const { MealExtra } = await import(url('services/subscriptions.js'));
+    const { PrintJob } = await import(url('services/printing.js'));
+    const { Outlet } = await import(url('models.js'));
+    MealExtra.find = () => { throw new Error('extras are broken'); };
+    const find = Outlet.find.bind(Outlet);
+    Outlet.find = (filter, ...rest) => { if (filter?.['printers.0']) throw new Error('printers are broken'); return find(filter, ...rest); };
+    const create = PrintJob.create.bind(PrintJob);
+    PrintJob.create = async (...a) => { await new Promise((r) => setTimeout(r, 1500)); return create(...a); };`;
+  const run = await runDue({ NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(breakIt)}` });
+  assert.equal(run.code, 1, run.output);
+  assert.match(run.output, /extras are broken/);
+  assert.match(run.output, /printers are broken/);
+  assert.doesNotMatch(run.output, /\n\s+at /);
+  assert.deepEqual((await slotsOf(sub)).map((s) => s.status), ['made']);
+  assert.equal((await noticesOf(sub)).length, 1);
+  const [order] = await M.Order.find({ outletId: main._id, 'customer.name': 'Half Broken', status: 'nocharge' });
+  assert.equal(await P.PrintJob.countDocuments({ outletId: main._id, label: `Kitchen ticket ${order.lines[0].kotNo} for #${order.number}` }), 1);
+});
+
+test('kitchen tickets are looked for over the last 30 minutes, once, in every outlet', async (t) => {
+  await wholeDay(t);
+  t.after(() => M.Outlet.updateOne({ _id: second._id }, { printers: [] }));
+  const HOT = 'Kitchen (hot) + grill';
+  const old = (n) => [{ _id: String(n).padStart(24, '0'), name: `Hot ${n}`, host: '10.0.0.9', use: HOT }];
+  await M.Outlet.updateMany({ _id: { $in: [main._id, second._id] } }, { printers: old(2) });
+  /** An ordinary order whose ticket was sent some minutes ago and never queued. */
+  let kotNo = 900;
+  const lost = (outlet, minutes) => M.Order.create({
+    outletId: outlet._id, trackToken: lib.token(), number: ++kotNo, type: 'pickup', channel: 'pos', status: 'paid',
+    lines: [{ name: 'Rice', qty: 1, unitPrice: 100, station: HOT, status: 'queued', kotNo, sentAt: new Date(Date.now() - minutes * 60000) }],
+  });
+  const jobs = (o) => P.PrintJob.find({ outletId: o.outletId, label: `Kitchen ticket ${o.lines[0].kotNo} for #${o.number}` });
+  const [first, other] = (await M.Outlet.find({ 'printers.0': { $exists: true } })).filter((o) => [main, second].some((x) => String(x._id) === String(o._id)));
+  const [inFirst, inOther, tooOld] = [await lost(first, 25), await lost(other, 25), await lost(other, 31)];
+
+  // One outlet that fails is logged, and the next one is still looked at.
+  const said = t.mock.method(console, 'error', () => {});
+  const find = M.Order.find;
+  const broken = t.mock.method(M.Order, 'find', function (filter, ...rest) {
+    if (String(filter.outletId) === String(first._id)) throw new Error('orders are broken');
+    return find.call(this, filter, ...rest);
+  });
+  await P.findMissed();
+  broken.mock.restore();
+  assert.ok(said.mock.calls.some((c) => c.arguments.join(' ').includes('orders are broken')));
+  said.mock.restore();
+  assert.equal((await jobs(inFirst)).length, 0);
+  assert.equal((await jobs(inOther)).length, 1);
+  assert.equal((await jobs(tooOld)).length, 0);
+
+  await Promise.all([P.findMissed(), P.findMissed()]);
+  await P.findMissed();
+  assert.equal((await jobs(inFirst)).length, 1);
+  const [job] = await jobs(inOther);
+  // Its waiting time counts from when the food was sent, so it is not printed an hour late.
+  assert.equal(job.createdAt.getTime(), inOther.lines[0].sentAt.getTime());
+
+  // Once printed or cleared it stays printed, also when another printer takes over the station.
+  await P.PrintJob.updateOne({ _id: job._id }, { status: 'done' });
+  await M.Outlet.updateOne({ _id: other._id }, { printers: old(3) });
+  await P.findMissed();
+  assert.equal((await jobs(inOther)).length, 1);
+  // One that never came out does move to the new printer.
+  await P.PrintJob.updateOne({ _id: job._id }, { status: 'failed' });
+  await P.findMissed();
+  assert.equal((await jobs(inOther)).length, 2);
 });
 
 /* ---- sample data for an outlet that is already in use ---- */

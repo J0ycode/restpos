@@ -45,6 +45,8 @@ export const Subscription = model('Subscription', S({
   status: { type: String, enum: ['requested', 'active', 'finished', 'ended', 'rejected'], default: 'requested' },
   // Backups drop the token, so a restored subscription has none until staff make a new link.
   token: String, requestKey: String, orderId: Id, touchedAt: Date,
+  // Set when staff replace the link. The public request route then no longer answers this request key with a link.
+  linkReplacedAt: Date,
 }, [
   [{ token: 1 }, { unique: true, partialFilterExpression: { token: { $type: 'string' } } }],
   [{ outletId: 1, requestKey: 1 }, { unique: true, partialFilterExpression: { requestKey: { $type: 'string' } } }],

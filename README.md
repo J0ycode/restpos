@@ -172,7 +172,7 @@ While the server runs, it makes due meals and sends notices every minute. A host
 node server/src/run-due.js
 ```
 
-It makes the meals that are due, queues their kitchen tickets for the printers and sends the notices. It is safe to run while the server is running. It needs the same settings as the server (`DATABASE_URL`, `JWT_SECRET`, and the notification keys if you use them). It ends with 1 if it cannot do its work, for example when it cannot reach the database. A failure for one outlet or one subscriber is only written to the log: the others still get theirs and the command ends with 0, so read the log too.
+It makes the meals that are due, queues their kitchen tickets for the printers and sends the notices. It is safe to run while the server is running. It needs the same settings as the server (`DATABASE_URL`, `JWT_SECRET`, and the notification keys if you use them). It does these three one after the other. When one of them fails, the others still run and the command ends with 1. It also ends with 1 when it cannot reach the database, and then nothing is done. A failure for one outlet or one subscriber is only written to the log: the others still get theirs and the command ends with 0, so read the log too.
 
 `vercel.json` runs it on Vercel every 15 minutes from 6 AM to 10:45 PM, Indian time. There is no run at night, so the database can sleep. On the free Hobby plan 15 minutes is the most often allowed, and a run can be up to 15 minutes late. So set each meal's creation time early enough for the kitchen. Leave time between a meal's creation start and end too: a short window can fall between two runs.
 
@@ -181,6 +181,17 @@ It makes the meals that are due, queues their kitchen tickets for the printers a
 - Screens that are already open may not show a meal made by this command until they are reloaded.
 
 Hosting elsewhere with a server that never sleeps needs nothing more. If yours sleeps, run the command from cron or your host's scheduler.
+
+### Going back to a version without meal plans
+
+Nothing warns you, and customers who have paid are affected at once:
+
+- No more plan meals are made and no more notices are sent. Staff must make every due meal by hand, as an ordinary order. Write down the active subscribers and their food before you go back.
+- The customers' `/my-plan` links and the `/plans` page stop working.
+- Plan meals that were already made count as food given free in the reports.
+- A backup that holds any plans or subscribers cannot be restored into the old version. Keep one from before meal plans were used.
+
+The plans and subscribers stay in the database, and are there again when you return to the new version. Meals that were due in between are not made, and stay in each plan. A meal that staff made by hand is not taken off the plan.
 
 ## Automatic campaign messages (optional)
 
