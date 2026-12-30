@@ -178,7 +178,7 @@ It makes the meals that are due, queues their kitchen tickets for the printers a
 
 - Deploying it needs Vercel CLI 65.16 or later.
 - It has not been tested on Vercel yet. In particular, it is not confirmed that the project's environment variables, such as `DATABASE_URL`, reach a scheduled command.
-- Screens that are already open may not show a meal made by this command until they are reloaded.
+- The kitchen screen and the Tomorrow tab of Subscriptions load again every minute, so they show a meal made by this command within a minute. Other open screens may not show it until they are reloaded.
 
 Hosting elsewhere with a server that never sleeps needs nothing more. If yours sleeps, run the command from cron or your host's scheduler.
 

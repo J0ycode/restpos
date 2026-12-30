@@ -39,7 +39,7 @@ export function GuestChoose({ item, category, addons, markup, t, onAdd, onClose 
     <GuestDialog title={item.name} t={t} onClose={onClose}>
       <div className="form">
         {item.photo && <div className="platter"><Plate dish={{ ...item, category }} /></div>}
-        <div className="line-row"><p className="price"><Diet diet={item.diet} /><Price paise={line?.unitPrice ?? marked(item.price, markup)} /></p>
+        <div className="line-row"><p className="price"><Diet diet={item.diet} names={t.diets} /><Price paise={line?.unitPrice ?? marked(item.price, markup)} /></p>
           <div className="step"><button type="button" aria-label={`${t.less}: ${item.name}`} disabled={qty <= 1} onClick={() => setQty(qty - 1)}><Minus aria-hidden="true" /></button><output key={qty}>{qty}</output><button type="button" aria-label={`${t.more}: ${item.name}`} disabled={qty >= 50} onClick={() => setQty(qty + 1)}><Plus aria-hidden="true" /></button></div>
         </div>
         {item.contains && <ul className="contains">{item.contains.map((x) => <li key={x}>{x}</li>)}</ul>}

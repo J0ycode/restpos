@@ -95,7 +95,9 @@ export function Dialog({ title, onClose, children, wide }) {
     </dialog>
   );
 }
-export const Diet = ({ diet }) => <span className={`diet ${diet}`} role="img" aria-label={{ veg: 'Vegetarian', nonveg: 'Non-vegetarian', egg: 'Contains egg' }[diet]} />;
+const DIETS = { veg: 'Vegetarian', nonveg: 'Non-vegetarian', egg: 'Contains egg' };
+/** Guest pages pass the names in the guest's language. */
+export const Diet = ({ diet, names = DIETS }) => <span className={`diet ${diet}`} role="img" aria-label={names[diet]} />;
 export const Empty = ({ children, icon: Icon = Inbox }) => <div className="empty"><Icon aria-hidden="true" /><p>{children}</p></div>;
 export const SearchBox = ({ label, ...props }) => <span className="search"><Search aria-hidden="true" /><input type="search" placeholder={label} aria-label={label} {...props} /></span>;
 export function Page({ title, actions, children }) {

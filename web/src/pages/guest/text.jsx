@@ -5,7 +5,7 @@ import '../../guest.css';
 
 const en = {
   table: 'Table', order: 'Order', loading: 'Loading…', retry: 'Try again', close: 'Close', optional: 'optional',
-  search: 'Search the menu', veg: 'Veg only', noMenu: 'The menu is not online yet.', noMatch: 'No dish matches your search.', add: 'Add', soldOut: 'Sold out',
+  search: 'Search the menu', veg: 'Veg only', diets: { veg: 'Vegetarian', nonveg: 'Non-vegetarian', egg: 'Contains egg' }, noMenu: 'The menu is not online yet.', noMatch: 'No dish matches your search.', add: 'Add', soldOut: 'Sold out',
   pickup: 'Pickup', delivery: 'Delivery', viewOrder: 'View order', yourOrder: 'Your order', size: 'Size', choose: 'choose', chooseFirst: 'Choose the required options', kitchenNote: 'Note for the kitchen',
   less: 'One less', more: 'One more', service: 'Service charge (optional)', packing: 'Packing and delivery', tax: 'Tax', total: 'Total', name: 'Name', phone: 'Phone', phonePoints: 'Phone (optional, to earn points)', address: 'Delivery address',
   updates: 'Send me updates about this order on WhatsApp.', payOnline: 'Pay online', payOnlineHow: 'Pay by UPI, card, wallet or net banking. This page updates by itself after you pay.',
@@ -37,7 +37,7 @@ const en = {
 };
 const hi = {
   table: 'टेबल', order: 'ऑर्डर', loading: 'लोड हो रहा है…', retry: 'फिर कोशिश करें', close: 'बंद करें', optional: 'वैकल्पिक',
-  search: 'मेन्यू में खोजें', veg: 'केवल शाकाहारी', noMenu: 'मेन्यू अभी ऑनलाइन नहीं है।', noMatch: 'आपकी खोज से कोई व्यंजन नहीं मिला।', add: 'जोड़ें', soldOut: 'खत्म हो गया',
+  search: 'मेन्यू में खोजें', veg: 'केवल शाकाहारी', diets: { veg: 'शाकाहारी', nonveg: 'मांसाहारी', egg: 'अंडा है' }, noMenu: 'मेन्यू अभी ऑनलाइन नहीं है।', noMatch: 'आपकी खोज से कोई व्यंजन नहीं मिला।', add: 'जोड़ें', soldOut: 'खत्म हो गया',
   pickup: 'पिकअप', delivery: 'डिलीवरी', viewOrder: 'ऑर्डर देखें', yourOrder: 'आपका ऑर्डर', size: 'साइज़', choose: 'चुनें', chooseFirst: 'ज़रूरी विकल्प चुनें', kitchenNote: 'रसोई के लिए नोट',
   less: 'एक कम करें', more: 'एक और जोड़ें', service: 'सर्विस चार्ज (वैकल्पिक)', packing: 'पैकिंग और डिलीवरी', tax: 'टैक्स', total: 'कुल', name: 'नाम', phone: 'फ़ोन', phonePoints: 'फ़ोन (वैकल्पिक, पॉइंट पाने के लिए)', address: 'डिलीवरी का पता',
   updates: 'इस ऑर्डर की जानकारी मुझे WhatsApp पर भेजें।', payOnline: 'ऑनलाइन भुगतान करें', payOnlineHow: 'UPI, कार्ड, वॉलेट या नेट बैंकिंग से भुगतान करें। भुगतान के बाद यह पेज अपने आप बदल जाएगा।',

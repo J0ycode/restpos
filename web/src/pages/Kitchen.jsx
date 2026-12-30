@@ -41,6 +41,12 @@ export default function Kitchen() {
   const [act, busy] = useAct();
   const cook = may('manager', 'kitchen', 'captain');
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 15000); return () => clearInterval(t); }, []);
+  // Meals made by the scheduled command reach no open screen by themselves. A tap reloads on its own, so this waits for it.
+  const { reload } = state;
+  useEffect(() => {
+    const t = setInterval(() => { if (!busy && document.visibilityState === 'visible') reload(); }, 60000);
+    return () => clearInterval(t);
+  }, [reload, busy]);
   const known = useRef(null);
   useEffect(() => {
     if (!state.data) return;

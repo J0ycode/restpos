@@ -112,7 +112,7 @@ function Dashboard({ d, base, token, t, picker, stale, reload }) {
       <div className="lines-in" key={`${day.date} ${meal.meal}`}>
         <p className="eyebrow">{dayName(day.date)}{day.meals.length < 2 && `, ${t[meal.meal].toLowerCase()}`}</p>
         <h2 className={`title${namesOf(meal.dishes).length > 28 ? ' long' : ''}${offText(t, meal) ? ' off' : ''}`}>{titleOf(meal.dishes) || t.menuLater}</h2>
-        {meal.dishes.length > 0 ? <ul className="served-with">{meal.dishes.map((x) => <li key={`${x.name} ${x.variant}`}>{x.diet && <Diet diet={x.diet} />}{x.qty} × {x.name}{x.variant && ` (${x.variant})`}</li>)}</ul> : <p className="about">{t.noMenuNote}</p>}
+        {meal.dishes.length > 0 ? <ul className="served-with">{meal.dishes.map((x) => <li key={`${x.name} ${x.variant}`}>{x.diet && <Diet diet={x.diet} names={t.diets} />}{x.qty} × {x.name}{x.variant && ` (${x.variant})`}</li>)}</ul> : <p className="about">{t.noMenuNote}</p>}
       </div>
       <MealActions {...{ d, base, meal, t, act, busy, error, cutoff, call }} dayBefore={dayName(addDays(day.date, -1)).replace(/^To/, 'to')} onMore={() => setOpen('more')} />
       {!picked.date && day.date > tomorrow && <p className="hint">{t.noneTomorrow}</p>}
@@ -199,7 +199,7 @@ function MoreForm({ d, base, meal, when, t, reload, onClose }) {
         {d.items.length > 8 && <input type="search" aria-label={t.search} placeholder={t.search} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()} />}
         <fieldset className="pick-dish"><legend className="hear">{t.chooseDish}</legend>
           {shown.map((i) => <div key={i._id}>
-            <label><input type="radio" name="dish" required checked={item?._id === i._id} onChange={() => choose(i)} /><DishPhoto item={i} category={i.category} /><span>{i.diet && <Diet diet={i.diet} />}{i.name}{!i.available && <small>{t.soldToday}</small>}</span><span><Price paise={i.price ?? i.variants[0].price} /></span></label>
+            <label><input type="radio" name="dish" required checked={item?._id === i._id} onChange={() => choose(i)} /><DishPhoto item={i} category={i.category} /><span>{i.diet && <Diet diet={i.diet} names={t.diets} />}{i.name}{!i.available && <small>{t.soldToday}</small>}</span><span><Price paise={i.price ?? i.variants[0].price} /></span></label>
             {item?._id === i._id && i.variants.length > 0 && <div className="picks" role="group" aria-label={t.size}>{i.variants.map((v) => <button type="button" key={v.name} aria-pressed={v.name === variant} onClick={() => setVariant(v.name)}>{v.name} <Price paise={v.price} /></button>)}</div>}
           </div>)}
           {!shown.length && <p className="mute">{t.noMatch}</p>}

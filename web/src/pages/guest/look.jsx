@@ -107,7 +107,7 @@ export function DishWords({ item, category, markup, count, t, onAdd }) {
   const about = item.contains?.join(', ') || item.description;
   return <>
     <div className="lines-in" key={item._id}>
-      <p className="eyebrow"><Diet diet={item.diet} />{category}</p>
+      <p className="eyebrow"><Diet diet={item.diet} names={t.diets} />{category}</p>
       <h2 className={item.name.length > 22 ? 'title long' : 'title'}>{item.name}</h2>
       {about && <p className="about">{about}</p>}
     </div>
@@ -121,7 +121,7 @@ export function DishRow({ item, category, markup, plain, count, saved, t, onOpen
     <article className={`dish${item.available ? '' : ' out'}`}>
       {!plain && <DishPhoto item={item} category={category} />}
       <div>
-        <h3><Diet diet={item.diet} /><button type="button" className="open" aria-haspopup="dialog" onClick={onOpen}>{item.name}</button></h3>
+        <h3><Diet diet={item.diet} names={t.diets} /><button type="button" className="open" aria-haspopup="dialog" onClick={onOpen}>{item.name}</button></h3>
         {(item.contains || item.description) && <p className="mute">{item.contains?.join(', ') || item.description}</p>}
         <p className="price">{item.variants?.length > 1 && <small>{t.from} </small>}{rupees(marked(lowest(item), markup))}</p>
       </div>
