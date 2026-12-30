@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { init } from '../src/db.js';
+import { init, models, sql } from '../src/db.js';
 import { billSlip } from '../src/services/escpos.js';
 import { addDays } from '../src/services/meal-dates.js';
 import { startTestDb } from './db.js';
@@ -1216,6 +1217,264 @@ test('the command ends with 1 and keeps the database address to itself when it c
     assert.match(run.output, /Meal plan run failed/);
     assert.doesNotMatch(run.output, /s3cret-word/);
   }
+});
+
+/* ---- sample data for an outlet that is already in use ---- */
+const WEEKLY = 'Weekly seafood lunch';
+const MONTHLY = 'Monthly seafood lunch and dinner';
+let outletNo = 0;
+/** An outlet with some of the dishes from before the seafood, and a dish of its own that uses one of the seafood codes. */
+const olderOutlet = async (more) => {
+  const n = ++outletNo;
+  const outlet = await M.Outlet.create({ name: `Older ${n}`, code: `O${n}`, slug: `older-${n}`, stations: ['Kitchen', 'Tandoor'], ...more });
+  const outletId = outlet._id;
+  const [rices, breads] = await M.Category.create(['Rice', 'Breads'].map((name, sort) => ({ outletId, name, sort })));
+  const basmati = await M.Material.create({ outletId, name: 'Basmati rice', unit: 'kg', stock: 7, avgCost: 9000 });
+  await M.Item.create([
+    { outletId, code: 'RC02', name: 'Chicken biryani', categoryId: rices._id, price: 31000, diet: 'nonveg', station: 'Kitchen', taxRate: 5, recipe: [{ materialId: basmati._id, qty: 0.2, variant: '' }] },
+    { outletId, code: 'RC03', name: 'jeera rice ', categoryId: rices._id, price: 15000, station: 'Kitchen', taxRate: 5 },
+    { outletId, code: 'BR01', name: 'Tandoori roti', categoryId: breads._id, price: 2500, station: 'Tandoor', taxRate: 5, available: false },
+    { outletId, code: 'SF01', name: 'Soup of the day', categoryId: breads._id, price: 9900, station: 'Kitchen', taxRate: 5 },
+  ]);
+  return outlet;
+};
+const addSample = async (outlet, now) => (await import('../src/seed-plans.js')).addSamplePlans(outlet.slug, now);
+/** How many rows every table has. */
+const rowCounts = async () => Object.fromEntries(await Promise.all(Object.values(models).map(async (X) => [X.modelName, await X.countDocuments({})])));
+/** Every stored column of an outlet's rows, as text. */
+const rawRows = async (table, outlet, ids) => (await sql(`SELECT to_jsonb(t)::text AS row FROM ${table} t WHERE "outletId" = $1 AND "_id" = ANY($2::text[]) ORDER BY "_id"`, [outlet._id, ids])).map((r) => r.row);
+const subsOf = async (outlet) => Object.fromEntries((await S.Subscription.find({ outletId: outlet._id })).map((s) => [s.name, s]));
+const billsOf = (outlet) => M.Order.find({ outletId: outlet._id }).sort({ _id: 1 }).lean();
+
+test('the demo dishes, categories and materials are the same as ever', async () => {
+  const [categories, materials, groups] = await Promise.all([M.Category, M.Material, M.AddonGroup].map((X) => X.find({ outletId: main._id }).lean()));
+  const nameOf = (list, id) => list.find((x) => String(x._id) === String(id)).name;
+  const menu = {
+    categories: categories.sort((a, b) => a.sort - b.sort).map((c) => c.name),
+    materials: materials.map((m) => [m.name, m.unit, m.minStock, m.avgCost, m.group]).sort(),
+    // Read before any test changed a dish.
+    dishes: items.map((i) => [
+      i.code, i.name, nameOf(categories, i.categoryId), i.price, i.diet, i.station, i.taxRate, i.hsn, i.description ?? '',
+      i.recipe.map((r) => [nameOf(materials, r.materialId), r.qty, r.variant]), i.variants.map((v) => [v.name, v.price]), i.addonGroupIds.map((g) => nameOf(groups, g)),
+    ]).sort(),
+  };
+  assert.deepEqual([menu.categories.length, menu.materials.length, menu.dishes.length], [8, 16, 31]);
+  // Taken before the lists were shared with seed-plans.js. A change to the demo menu needs a new one.
+  assert.equal(createHash('sha256').update(JSON.stringify(menu)).digest('hex'), '5c2eb168b3d3efca1246737d60f37468d4bd5a3e4669238e11a844e911c77342');
+});
+
+test('sample plans are added to an outlet with an older menu', async () => {
+  // Closed for web orders, with prices that include tax, and no open cash register.
+  const outlet = await olderOutlet({ webOrdering: false, taxInclusive: true });
+  const outletId = outlet._id;
+  const ids = (await M.Item.find({ outletId })).map((i) => i._id);
+  const old = { items: await rawRows('items', outlet, ids), materials: await M.Material.find({ outletId }).lean(), categories: await M.Category.find({ outletId }).lean() };
+  const { added, notes } = await addSample(outlet);
+  assert.deepEqual(added, {
+    materials: 6, categories: 1, dishes: 7, plans: 2, 'menu slots': 18, 'paid subscriptions': 4, 'waiting requests': 1, 'cancelled meals': 7, 'extras waiting': 1,
+  });
+  assert.deepEqual(notes, []);
+
+  assert.deepEqual(await rawRows('items', outlet, ids), old.items);
+  for (const [X, list] of [[M.Material, old.materials], [M.Category, old.categories]]) assert.deepEqual(await X.find({ _id: { $in: list.map((x) => x._id) } }).lean(), list);
+  const menu = await M.Item.find({ outletId }).lean();
+  assert.equal(new Set(menu.map((i) => i.code)).size, 11);
+  // SF01 to SF07 are the codes of the demo's own dishes, so the first free one is SF08.
+  const fish = menu.find((i) => i.name === 'Fish fry');
+  assert.deepEqual([fish.code, fish.price, fish.diet, fish.station, fish.taxRate], ['SF08', 22000, 'nonveg', 'Kitchen', 5]);
+  assert.equal(menu.find((i) => i.name === 'Fish curry').code, 'SF04');
+  const seer = await M.Material.findOne({ outletId, name: 'Seer fish' });
+  assert.deepEqual(fish.recipe.map((r) => [String(r.materialId), r.qty]), [[String(seer._id), 0.2]]);
+  assert.equal((await M.Category.findById(fish.categoryId)).name, 'Seafood');
+
+  const plans = await S.Plan.find({ outletId }).sort({ price: 1 }).lean();
+  assert.deepEqual(plans.map((p) => [p.name, p.period, p.mealCount, p.price, p.taxRate]), [[WEEKLY, 'weekly', 6, 120000, 5], [MONTHLY, 'monthly', 48, 880000, 5]]);
+  const nameOf = (id) => menu.find((i) => String(i._id) === String(id)).name;
+  // 2030-01-09 is a Wednesday.
+  assert.deepEqual((await S.menuFor(plans[1]._id, '2030-01-09', 'dinner')).map((d) => [nameOf(d.itemId), d.qty]), [['Prawn masala', 1], ['Tandoori roti', 3]]);
+  assert.deepEqual((await S.menuFor(plans[0]._id, '2030-01-09', 'lunch')).map((d) => [nameOf(d.itemId), d.qty]), [['Fish curry', 1], ['jeera rice ', 1]]);
+
+  const subs = await subsOf(outlet);
+  assert.deepEqual(Object.values(subs).map((s) => [s.name, s.phone, s.planName, s.portions, s.type, s.status]).sort(), [
+    ['Anita Nair', '9800000011', WEEKLY, 1, 'pickup', 'active'],
+    ['Fathima Sheikh', '9800000013', WEEKLY, 1, 'delivery', 'active'],
+    ['Joseph Mathew', '9800000014', MONTHLY, 1, 'pickup', 'active'],
+    ['Meera Iyer', '9800000015', WEEKLY, 1, 'pickup', 'requested'],
+    ['Rahul Menon', '9800000012', MONTHLY, 2, 'delivery', 'active'],
+  ]);
+  for (const s of Object.values(subs)) {
+    assert.ok(s.token);
+    if (s.type === 'delivery') assert.match(s.address, /Bengaluru/);
+  }
+  const extras = await S.MealExtra.find({ outletId });
+  assert.deepEqual(extras.map((e) => [String(e.subscriptionId), e.name, e.qty, e.status]), [[String(subs['Fathima Sheikh']._id), 'Fish fry', 1, 'requested']]);
+});
+
+test('the sample bills are the plan price with tax, for each portion', async () => {
+  for (const [taxInclusive, withTax] of [[true, (p) => p], [false, (p) => (p * 105) / 100]]) {
+    const outlet = await olderOutlet({ taxInclusive });
+    await addSample(outlet);
+    const bills = await billsOf(outlet);
+    const subs = await subsOf(outlet);
+    const owner = await M.User.findOne({ role: 'owner' });
+    assert.equal(bills.length, 4);
+    for (const [name, total] of [['Anita Nair', 120000], ['Rahul Menon', 2 * 880000], ['Fathima Sheikh', 120000], ['Joseph Mathew', 880000]]) {
+      const bill = bills.find((b) => String(b._id) === String(subs[name].orderId));
+      assert.equal(bill.totals.total, withTax(total), name);
+      assert.deepEqual([bill.status, bill.payments.length, bill.payments[0].mode, bill.payments[0].amount], ['paid', 1, 'cash', withTax(total)]);
+      assert.deepEqual([String(bill.createdBy), bill.staffName], [String(owner._id), owner.name]);
+      assert.equal((await M.CashMove.find({ outletId: outlet._id, ref: bill.invoiceNo })).length, 1);
+      assert.equal((await M.Customer.findOne({ outletId: outlet._id, phone: subs[name].phone })).visits, 1);
+    }
+    assert.ok(!subs['Meera Iyer'].orderId);
+  }
+});
+
+test('sample plans can be added at any time of day', async () => {
+  // Each time, the first day a plan may start on, and the Tuesday of the week after. 2030-03-03 is a Sunday.
+  for (const [now, start, lunch, tuesday] of [
+    [when('2030-03-02', '19:59'), '2030-03-03', '2030-03-04', '2030-03-05'],
+    [when('2030-03-02', '23:59'), '2030-03-04', '2030-03-04', '2030-03-05'],
+    [when('2030-03-03', '00:00'), '2030-03-04', '2030-03-04', '2030-03-05'],
+    [when('2030-03-03', '20:00'), '2030-03-05', '2030-03-05', '2030-03-05'],
+    [when('2030-03-04', '12:00'), '2030-03-05', '2030-03-05', '2030-03-12'],
+    [when('2030-03-05', '23:59'), '2030-03-07', '2030-03-07', '2030-03-12'],
+  ]) {
+    const outlet = await olderOutlet();
+    const { added } = await addSample(outlet, now);
+    assert.equal(added['cancelled meals'], 7, String(now));
+    const subs = await subsOf(outlet);
+    assert.deepEqual([...new Set(Object.values(subs).map((s) => s.startDate))], [start]);
+    const skipped = async (name) => (await slotsOf(subs[name], { status: 'skipped' })).map((s) => `${s.date} ${s.meal}`).sort();
+    assert.deepEqual(await skipped('Rahul Menon'), [`${lunch} lunch`]);
+    assert.deepEqual(await skipped('Joseph Mathew'), [0, 1, 2].flatMap((n) => ['dinner', 'lunch'].map((meal) => `${addDays(tuesday, n)} ${meal}`)));
+    assert.deepEqual((await S.MealExtra.find({ outletId: outlet._id })).map((e) => [e.date, e.meal]), [[lunch, 'lunch']]);
+  }
+});
+
+test('adding sample plans again adds nothing', async () => {
+  const outlet = await olderOutlet();
+  await addSample(outlet);
+  const again = async () => {
+    const before = [await rowCounts(), await billsOf(outlet)];
+    const { added } = await addSample(outlet);
+    assert.deepEqual(Object.values(added).filter(Boolean), []);
+    assert.deepEqual([await rowCounts(), await billsOf(outlet)], before);
+  };
+  await again();
+  // Staff and customers have changed all kinds of things since.
+  const subs = await subsOf(outlet);
+  await stop(subs['Anita Nair']);
+  await S.Subscription.updateMany({ outletId: outlet._id }, { requestKey: null });
+  const [skipped] = await slotsOf(subs['Rahul Menon']);
+  await S.unskip(subs['Rahul Menon'], skipped, 'customer');
+  const [extra] = await S.MealExtra.find({ outletId: outlet._id });
+  await S.answerExtra(outlet, extra._id, false, STAFF);
+  const weekly = await S.Plan.findOne({ outletId: outlet._id, name: WEEKLY });
+  await S.PlanMenu.deleteOne({ planId: weekly._id, meal: 'lunch', weekday: 2 });
+  await S.Plan.updateOne({ _id: weekly._id }, { name: 'Fish at noon' });
+  await M.Item.updateOne({ outletId: outlet._id, name: 'Fish curry' }, { name: 'Coastal curry' });
+  await again();
+});
+
+test('sample plans that stopped half-way are completed, and nobody is billed twice', async (t) => {
+  const outlet = await olderOutlet();
+  const breakAt = async (X, method, nth) => {
+    const real = X[method];
+    let calls = 0;
+    const mocked = t.mock.method(X, method, function (...args) {
+      if (++calls === nth) throw new Error('Stopped here');
+      return real.apply(this, args);
+    });
+    await assert.rejects(addSample(outlet), /Stopped here/);
+    mocked.mock.restore();
+  };
+  await breakAt(M.Item, 'create', 3);
+  await breakAt(S.PlanMenu, 'create', 5);
+  // Rahul has paid, and his lunch is not cancelled yet.
+  await breakAt(S.MealSlot, 'create', 1);
+  assert.equal((await billsOf(outlet)).length, 2);
+  // A replaced link also drops the key of the sale.
+  await S.Subscription.updateMany({ outletId: outlet._id }, { requestKey: null });
+  await breakAt(S.MealExtra, 'create', 1);
+  assert.equal((await billsOf(outlet)).length, 3);
+  await addSample(outlet);
+  assert.equal((await billsOf(outlet)).length, 4);
+  assert.equal(await S.Subscription.countDocuments({ outletId: outlet._id }), 5);
+  assert.equal(await S.MealSlot.countDocuments({ outletId: outlet._id }), 7);
+  assert.equal(await S.MealExtra.countDocuments({ outletId: outlet._id }), 1);
+  assert.equal(await S.PlanMenu.countDocuments({ outletId: outlet._id }), 18);
+  assert.equal(await M.Item.countDocuments({ outletId: outlet._id }), 11);
+});
+
+test('sample plans use what the outlet has, and leave real customers alone', async () => {
+  const outlet = await olderOutlet({ stations: ['Kitchen'] });
+  const outletId = outlet._id;
+  const regular = await M.Customer.create({ outletId, name: 'A Regular', phone: '9800000011', points: 5 });
+  const [cat] = await M.Category.create([{ outletId, name: 'Seafood', sort: 9 }]);
+  // Sold in sizes and not online, so it has a menu size but cannot be an extra.
+  const fish = await M.Item.create({ outletId, code: 'F1', name: 'Fish fry', categoryId: cat._id, price: 100, variants: [{ name: 'Small', price: 100 }, { name: 'Big', price: 200 }], online: false });
+  const plan = await S.Plan.create({ outletId, name: WEEKLY, period: 'weekly', price: 50000, taxRate: 5, weekdays: [1], meals: ['lunch'], mealCount: 1 });
+  await S.PlanMenu.create({ outletId, planId: plan._id, meal: 'lunch', weekday: 1, dishes: [{ itemId: fish._id, variant: 'Big', qty: 1 }] });
+  const { added, notes } = await addSample(outlet);
+  assert.equal(added.categories, 0);
+  assert.equal(added.plans, 1);
+  assert.equal(added['menu slots'], 17);
+  assert.equal(added['extras waiting'], 0);
+  assert.deepEqual(notes.map((n) => n.split(' ').slice(0, 2).join(' ')), ['Anita Nair', 'Fathima Sheikh']);
+  assert.ok(!notes.some((n) => /98000/.test(n)));
+  assert.deepEqual(await M.Customer.findById(regular._id).lean(), regular.toObject());
+  assert.equal((await S.menuFor(plan._id, '2030-01-07', 'lunch'))[0].variant, 'Big');
+  const monthly = await S.Plan.findOne({ outletId, name: MONTHLY });
+  assert.equal((await S.menuFor(monthly._id, '2030-01-08', 'dinner'))[0].variant, 'Small');
+  assert.equal((await S.Plan.findById(plan._id)).price, 50000);
+
+  // Neither of these can be sold, so nothing at all is added.
+  for (const spoil of [
+    (o) => S.Plan.create({ outletId: o._id, name: WEEKLY, period: 'weekly', price: 1, taxRate: 5, weekdays: [1], meals: ['lunch'], mealCount: 1, active: false }),
+    async (o) => {
+      const group = await M.AddonGroup.create({ outletId: o._id, name: 'Spice', min: 1, max: 1, options: [{ name: 'Hot', price: 0 }] });
+      await M.Item.updateOne({ outletId: o._id, code: 'RC02' }, { addonGroupIds: [group._id] });
+    },
+  ]) {
+    const other = await olderOutlet();
+    await spoil(other);
+    const before = await rowCounts();
+    await assert.rejects(addSample(other), /not on sale|Chicken biryani/);
+    assert.deepEqual(await rowCounts(), before);
+  }
+});
+
+const runSeedPlans = (args, env) => new Promise((resolve) => {
+  execFile(process.execPath, [fileURLToPath(new URL('../src/seed-plans.js', import.meta.url)), ...args], { env: { ...process.env, ...env }, timeout: 60000 },
+    (error, stdout, stderr) => resolve({ code: error ? error.code : 0, output: stdout + stderr }));
+});
+
+test('the sample plans command tells what it added and ends', async () => {
+  const outlet = await olderOutlet();
+  const before = await rowCounts();
+  for (const args of [[], ['no-such-outlet']]) {
+    const run = await runSeedPlans(args);
+    assert.equal(run.code, 1, run.output);
+    assert.ok(!run.output.includes('no-such-outlet'));
+    assert.deepEqual(await rowCounts(), before);
+  }
+  for (const url of ['postgres://postgres:s3cret-word@127.0.0.1:1/postgres', 'postgres://postgres:s3cret-word@db-host.invalid/postgres', 'postgres://postgres:s3cret-word@[bad/postgres']) {
+    const lost = await runSeedPlans([outlet.slug], { DATABASE_URL: url });
+    assert.equal(lost.code, 1);
+    assert.match(lost.output, /could not be reached/);
+    assert.doesNotMatch(lost.output, /s3cret-word|127\.0\.0\.1|db-host|bad/);
+  }
+
+  const run = await runSeedPlans([outlet.slug]);
+  assert.equal(run.code, 0, run.output);
+  assert.match(run.output, /dishes: 7\n/);
+  assert.match(run.output, /paid subscriptions: 4\n/);
+  for (const s of Object.values(await subsOf(outlet))) assert.ok(!run.output.includes(s.token));
+  assert.doesNotMatch(run.output, /98000000|postgres|my-plan/);
+  const again = await runSeedPlans([outlet.slug]);
+  assert.equal(again.code, 0, again.output);
+  assert.match(again.output, /already .* Nothing was added/);
 });
 
 // Last, because it uses up this network's requests.

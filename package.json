@@ -14,6 +14,7 @@
     "setup:live": "node scripts/setup-live.js",
     "db": "node server/src/dev-db.js",
     "seed": "node server/src/seed.js",
+    "seed:plans": "node server/src/seed-plans.js",
     "dev": "concurrently -k -n db,api,web \"npm run db\" \"npm run dev -w server\" \"npm run dev -w web\"",
     "owner": "npm run owner -w server",
     "restore": "npm run restore -w server --",

@@ -20,6 +20,16 @@ In development only this computer can open the API. To try it from another devic
 
 Run `npm test` for the tests.
 
+### Sample meal plans in an outlet that has data
+
+`npm run seed` fills only an empty database. This adds the two demo meal plans, their dishes and five made-up subscribers to an outlet that is already in use:
+
+```
+npm run seed:plans -- neem-indiranagar     # the last word is the outlet's slug, as in its web address
+```
+
+It uses `DATABASE_URL`, and never changes or deletes what is there. Four of the subscribers have paid in cash, so their bills count in the sales reports. Use it only for a demo, and back up a live database first. If it stops half-way, run it again and it adds the rest. Once it has finished, running it again adds nothing.
+
 ## Go live
 
 You need a server with Docker, and a domain whose DNS points to it. Ports 80 and 443 must be open.
