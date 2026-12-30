@@ -28,7 +28,10 @@ Run `npm test` for the tests.
 npm run seed:plans -- neem-indiranagar     # the last word is the outlet's slug, as in its web address
 ```
 
-It uses `DATABASE_URL`, and never changes or deletes what is there. Four of the subscribers have paid in cash, so their bills count in the sales reports. Use it only for a demo, and back up a live database first. If it stops half-way, run it again and it adds the rest. Once it has finished, running it again adds nothing.
+It uses `DATABASE_URL`, or the one in `server/.env` when that is not set, and never changes or deletes what is there. It first prints the outlet's name and whether the database is on this computer or hosted. If it stops half-way, run it again and it adds the rest. Once it has finished, running it again adds nothing.
+
+- For a database on another computer, add `--live` after the slug. Without it the command refuses, and with it the command refuses a database on this computer. Use it only for a demo, back up first, and put the new version of the app online before you run it.
+- Four of the subscribers have paid. Their bills carry the owner's name, take four real invoice numbers and count in the sales reports. They are recorded as UPI with the reference `SAMPLE`, so the cash drawer is not affected.
 
 ## Go live
 

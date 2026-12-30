@@ -1238,7 +1238,7 @@ const olderOutlet = async (more) => {
   ]);
   return outlet;
 };
-const addSample = async (outlet, now) => (await import('../src/seed-plans.js')).addSamplePlans(outlet.slug, now);
+const addSample = async (outlet, now) => (await import('../src/seed-plans.js')).addSamplePlans(outlet.slug, () => {}, now);
 /** How many rows every table has. */
 const rowCounts = async () => Object.fromEntries(await Promise.all(Object.values(models).map(async (X) => [X.modelName, await X.countDocuments({})])));
 /** Every stored column of an outlet's rows, as text. */
@@ -1321,12 +1321,13 @@ test('the sample bills are the plan price with tax, for each portion', async () 
     for (const [name, total] of [['Anita Nair', 120000], ['Rahul Menon', 2 * 880000], ['Fathima Sheikh', 120000], ['Joseph Mathew', 880000]]) {
       const bill = bills.find((b) => String(b._id) === String(subs[name].orderId));
       assert.equal(bill.totals.total, withTax(total), name);
-      assert.deepEqual([bill.status, bill.payments.length, bill.payments[0].mode, bill.payments[0].amount], ['paid', 1, 'cash', withTax(total)]);
+      assert.deepEqual([bill.status, bill.payments.length, bill.payments[0].mode, bill.payments[0].ref, bill.payments[0].amount], ['paid', 1, 'upi', 'SAMPLE', withTax(total)]);
       assert.deepEqual([String(bill.createdBy), bill.staffName], [String(owner._id), owner.name]);
-      assert.equal((await M.CashMove.find({ outletId: outlet._id, ref: bill.invoiceNo })).length, 1);
       assert.equal((await M.Customer.findOne({ outletId: outlet._id, phone: subs[name].phone })).visits, 1);
     }
     assert.ok(!subs['Meera Iyer'].orderId);
+    // No money went into the drawer, so an open one must not look short.
+    assert.equal(await M.CashMove.countDocuments({ outletId: outlet._id }), 0);
   }
 });
 
@@ -1386,7 +1387,7 @@ test('sample plans that stopped half-way are completed, and nobody is billed twi
       if (++calls === nth) throw new Error('Stopped here');
       return real.apply(this, args);
     });
-    await assert.rejects(addSample(outlet), /Stopped here/);
+    await assert.rejects(addSample(outlet), { message: 'Stopped here', halfWay: true });
     mocked.mock.restore();
   };
   await breakAt(M.Item, 'create', 3);
@@ -1412,16 +1413,15 @@ test('sample plans use what the outlet has, and leave real customers alone', asy
   const outletId = outlet._id;
   const regular = await M.Customer.create({ outletId, name: 'A Regular', phone: '9800000011', points: 5 });
   const [cat] = await M.Category.create([{ outletId, name: 'Seafood', sort: 9 }]);
-  // Sold in sizes and not online, so it has a menu size but cannot be an extra.
-  const fish = await M.Item.create({ outletId, code: 'F1', name: 'Fish fry', categoryId: cat._id, price: 100, variants: [{ name: 'Small', price: 100 }, { name: 'Big', price: 200 }], online: false });
+  const fish = await M.Item.create({ outletId, code: 'F1', name: 'Fish fry', categoryId: cat._id, price: 100, variants: [{ name: 'Small', price: 100 }, { name: 'Big', price: 200 }] });
   const plan = await S.Plan.create({ outletId, name: WEEKLY, period: 'weekly', price: 50000, taxRate: 5, weekdays: [1], meals: ['lunch'], mealCount: 1 });
   await S.PlanMenu.create({ outletId, planId: plan._id, meal: 'lunch', weekday: 1, dishes: [{ itemId: fish._id, variant: 'Big', qty: 1 }] });
   const { added, notes } = await addSample(outlet);
   assert.equal(added.categories, 0);
   assert.equal(added.plans, 1);
   assert.equal(added['menu slots'], 17);
-  assert.equal(added['extras waiting'], 0);
-  assert.deepEqual(notes.map((n) => n.split(' ').slice(0, 2).join(' ')), ['Anita Nair', 'Fathima Sheikh']);
+  assert.equal((await S.MealExtra.findOne({ outletId })).variant, 'Small');
+  assert.deepEqual(notes.map((n) => n.split(' ').slice(0, 2).join(' ')), ['Anita Nair']);
   assert.ok(!notes.some((n) => /98000/.test(n)));
   assert.deepEqual(await M.Customer.findById(regular._id).lean(), regular.toObject());
   assert.equal((await S.menuFor(plan._id, '2030-01-07', 'lunch'))[0].variant, 'Big');
@@ -1429,18 +1429,27 @@ test('sample plans use what the outlet has, and leave real customers alone', asy
   assert.equal((await S.menuFor(monthly._id, '2030-01-08', 'dinner'))[0].variant, 'Small');
   assert.equal((await S.Plan.findById(plan._id)).price, 50000);
 
-  // Neither of these can be sold, so nothing at all is added.
-  for (const spoil of [
-    (o) => S.Plan.create({ outletId: o._id, name: WEEKLY, period: 'weekly', price: 1, taxRate: 5, weekdays: [1], meals: ['lunch'], mealCount: 1, active: false }),
-    async (o) => {
+  // None of these can be sold, so nothing at all is added.
+  for (const [reason, spoil] of [
+    [/not on sale/, (o) => S.Plan.create({ outletId: o._id, name: WEEKLY, period: 'weekly', price: 1, taxRate: 5, weekdays: [1], meals: ['lunch'], mealCount: 1, active: false })],
+    [/Chicken biryani/, async (o) => {
       const group = await M.AddonGroup.create({ outletId: o._id, name: 'Spice', min: 1, max: 1, options: [{ name: 'Hot', price: 0 }] });
       await M.Item.updateOne({ outletId: o._id, code: 'RC02' }, { addonGroupIds: [group._id] });
-    },
+    }],
+    // A combo whose dish was deleted.
+    [/Chicken biryani/, (o) => M.Item.updateOne({ outletId: o._id, code: 'RC02' }, { combo: [{ itemId: new M.Item()._id, variant: '', qty: 1 }] })],
+    [/Fish fry/, (o) => M.Item.create({ outletId: o._id, code: 'F1', name: 'Fish fry', price: 100, combo: [{ itemId: new M.Item()._id, variant: '', qty: 1 }] })],
+    // These could be on a plan's menu, but nobody could ask for them as an extra.
+    [/Fish fry/, (o) => M.Item.create({ outletId: o._id, code: 'F1', name: 'Fish fry', price: 100, online: false })],
+    [/Fish fry/, async (o) => {
+      const group = await M.AddonGroup.create({ outletId: o._id, name: 'Dips', min: 0, max: 1, options: [{ name: 'Mint', price: 0 }] });
+      await M.Item.create({ outletId: o._id, code: 'F1', name: 'Fish fry', price: 100, addonGroupIds: [group._id] });
+    }],
   ]) {
     const other = await olderOutlet();
     await spoil(other);
     const before = await rowCounts();
-    await assert.rejects(addSample(other), /not on sale|Chicken biryani/);
+    await assert.rejects(addSample(other), (e) => reason.test(e.message) && !e.halfWay);
     assert.deepEqual(await rowCounts(), before);
   }
 });
@@ -1453,21 +1462,43 @@ const runSeedPlans = (args, env) => new Promise((resolve) => {
 test('the sample plans command tells what it added and ends', async () => {
   const outlet = await olderOutlet();
   const before = await rowCounts();
-  for (const args of [[], ['no-such-outlet']]) {
+  for (const args of [[], ['no-such-outlet'], [outlet.slug, '--Live'], [outlet.slug, '--live']]) {
     const run = await runSeedPlans(args);
     assert.equal(run.code, 1, run.output);
     assert.ok(!run.output.includes('no-such-outlet'));
     assert.deepEqual(await rowCounts(), before);
   }
-  for (const url of ['postgres://postgres:s3cret-word@127.0.0.1:1/postgres', 'postgres://postgres:s3cret-word@db-host.invalid/postgres', 'postgres://postgres:s3cret-word@[bad/postgres']) {
-    const lost = await runSeedPlans([outlet.slug], { DATABASE_URL: url });
+  const hosted = 'postgres://postgres:s3cret-word@db-host.invalid/postgres';
+  for (const [url, says, ...more] of [
+    ['postgres://postgres:s3cret-word@127.0.0.1:1/postgres', /could not be reached/],
+    ['postgres://postgres:s3cret-word@[bad/postgres', /could not be reached/],
+    [hosted, /could not be reached/, '--live'],
+    [hosted, /hosted database.*--live/],
+  ]) {
+    const lost = await runSeedPlans([outlet.slug, ...more], { DATABASE_URL: url });
     assert.equal(lost.code, 1);
-    assert.match(lost.output, /could not be reached/);
+    assert.match(lost.output, says);
     assert.doesNotMatch(lost.output, /s3cret-word|127\.0\.0\.1|db-host|bad/);
   }
 
+  // The database refuses the extra, so four plans are paid by then.
+  const table = S.MealExtra.table;
+  await sql(`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'refused'; END $f$; CREATE TRIGGER refuse BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION refuse()`);
+  const broken = await olderOutlet();
+  try {
+    const half = await runSeedPlans([broken.slug]);
+    assert.equal(half.code, 1);
+    assert.match(half.output, /refused.*Some data may have been added.*again/s);
+  } finally {
+    await sql(`DROP TRIGGER refuse ON ${table}; DROP FUNCTION refuse()`);
+  }
+  assert.equal((await runSeedPlans([broken.slug])).code, 0);
+  assert.equal((await billsOf(broken)).length, 4);
+
   const run = await runSeedPlans([outlet.slug]);
   assert.equal(run.code, 0, run.output);
+  assert.ok(run.output.startsWith(`${outlet.name}, on this computer\n`), run.output);
+  assert.doesNotMatch(run.output, /Some data/);
   assert.match(run.output, /dishes: 7\n/);
   assert.match(run.output, /paid subscriptions: 4\n/);
   for (const s of Object.values(await subsOf(outlet))) assert.ok(!run.output.includes(s.token));
@@ -1475,6 +1506,22 @@ test('the sample plans command tells what it added and ends', async () => {
   const again = await runSeedPlans([outlet.slug]);
   assert.equal(again.code, 0, again.output);
   assert.match(again.output, /already .* Nothing was added/);
+});
+
+test('the sample plans command knows which computer the database is on', async () => {
+  const { onThisComputer } = await import('../src/seed-plans.js');
+  for (const host of ['localhost', 'LOCALHOST', '127.0.0.1', '[::1]']) assert.equal(onThisComputer(`postgres://u:p@${host}:5432/db`), true, host);
+  for (const host of ['db.example.com', 'localhost.example.com', '10.0.0.4']) assert.equal(onThisComputer(`postgres://u:p@${host}/db?sslmode=require`), false, host);
+  // The driver connects to this host, not to the one in front.
+  assert.equal(onThisComputer('postgres://u:p@localhost/db?host=db.example.com'), false);
+  // Another way to write 127.0.0.1. It is not one of the names above, so it takes the path of a hosted database.
+  const outlet = await olderOutlet();
+  const url = `${process.env.DATABASE_URL}?host=::ffff:127.0.0.1`;
+  assert.equal((await runSeedPlans([outlet.slug], { DATABASE_URL: url })).code, 1);
+  assert.equal(await S.Plan.countDocuments({ outletId: outlet._id }), 0);
+  const run = await runSeedPlans([outlet.slug, '--live'], { DATABASE_URL: url });
+  assert.equal(run.code, 0, run.output);
+  assert.ok(run.output.startsWith(`${outlet.name}, on a hosted database\n`), run.output);
 });
 
 // Last, because it uses up this network's requests.

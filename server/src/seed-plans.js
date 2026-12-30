@@ -1,13 +1,14 @@
-// npm run seed:plans -- <outlet-slug>    Adds sample meal plans and subscribers to an outlet that already has data. It only adds.
+// npm run seed:plans -- <outlet-slug> [--live]    Adds sample meal plans and subscribers to an outlet that already has data. It only adds.
 import { fileURLToPath } from 'node:url';
-import { priceLine } from '../../shared/billing.js';
+import pg from 'pg';
 import { config } from './config.js';
 import { connect, disconnect, init, sql } from './db.js';
-import { fail, istDate, token } from './lib.js';
+import { readUrl } from './db/pool.js';
+import { fail, HttpError, istDate, token } from './lib.js';
 import * as M from './models.js';
 import { DISHES, itemFrom, MATERIALS, PLANS } from './seed.js';
 import { addDays, isOpen, upcoming, weekdayOf } from './services/meal-dates.js';
-import { logIn } from './services/orders.js';
+import { buildLines, logIn } from './services/orders.js';
 import {
   askExtra, checkStart, copyPlan, firstStart, MealExtra, MealSlot, oncePerKey, pause, Plan, PlanMenu, sell, settingsOf, skip, Subscription,
 } from './services/subscriptions.js';
@@ -36,11 +37,6 @@ async function cancelLunch(sub, run) {
 async function askForFish(sub, run) {
   if (await MealExtra.exists({ subscriptionId: sub._id })) return;
   const fish = run.itemOf(EXTRA);
-  // The same rule as askExtra. Without this check, one hidden dish would stop every run at this point.
-  if (!fish.online || fish.addonGroupIds.length) {
-    run.notes.push(`${sub.name} has no extra waiting, because ${EXTRA} cannot be asked for here.`);
-    return;
-  }
   const meal = await nextMeal(sub, run);
   if (!meal) return;
   await askExtra(sub, { ...meal, itemId: String(fish._id), variant: sizeOf(fish), qty: 1 }, run.now);
@@ -145,7 +141,8 @@ async function addSubscriber({ key, planName, request, next, ...details }, run) 
     const plan = byName(run.plans, planName);
     const fresh = { ...details, ...copyPlan(plan), outletId, requestKey: key, startDate: firstStart(settings, now) };
     sub = await oncePerKey(outletId, key, String(plan._id), phone, async () => {
-      if (!request) return sell(outlet, new Subscription(fresh), { mode: 'cash' }, owner, now);
+      // Not cash: an open drawer would then look short, because no money went into it.
+      if (!request) return sell(outlet, new Subscription(fresh), { mode: 'upi', ref: 'SAMPLE' }, owner, now);
       checkStart(settings, fresh.startDate, now);
       return Subscription.create({ ...fresh, token: token() });
     });
@@ -154,12 +151,35 @@ async function addSubscriber({ key, planName, request, next, ...details }, run) 
   if (sub.status === 'active') await next?.(sub, run);
 }
 
-/** Adds what is missing and says what that was. Every rule about time uses now. */
-export async function addSamplePlans(slug, now = new Date()) {
-  if (!slug) throw new Error('Name the outlet: npm run seed:plans -- <outlet-slug>');
+/** Refuses an outlet where a sale, a menu or the extra would fail later, when some of the plans are already paid for. */
+async function checkReady(outlet, owner, plans, wanted, items) {
+  if (!owner) fail(409, 'There is no owner account to bill the plans. Nothing was added.');
+  for (const { terms } of PLANS) {
+    if (byName(plans, terms.name)?.active === false) fail(409, `The plan ${terms.name} is not on sale. Nothing was added. Put it on sale and run this again.`);
+  }
+  for (const item of wanted.map((d) => byName(items, d.name)).filter(Boolean)) {
+    try {
+      // Meals and extras are made in the same way.
+      await buildLines(outlet, [{ itemId: String(item._id), variant: sizeOf(item), qty: 1 }], { type: 'pickup', channel: 'web', alreadySold: true }, null);
+    } catch (e) {
+      if (!(e instanceof HttpError)) throw e;
+      fail(409, `The dish ${item.name} cannot be ordered (${e.message}). Nothing was added.`);
+    }
+  }
+  // The same rule as askExtra.
+  const extra = byName(items, EXTRA);
+  if (extra && (!extra.online || extra.addonGroupIds.length)) fail(409, `The dish ${EXTRA} must be online and without add-ons, so a customer can ask for it. Nothing was added.`);
+}
+
+/**
+ * Adds what is missing and says what that was. Every rule about time uses now.
+ * begin gets the outlet's name before the first write. An error after the checks has halfWay set.
+ */
+export async function addSamplePlans(slug, begin, now = new Date()) {
   // Looked up before init, so a wrong slug writes nothing at all. The slug is not repeated: it could be a pasted address.
-  const [known] = await sql('SELECT "_id" FROM outlets WHERE "slug" = $1', [slug]);
+  const [known] = await sql('SELECT "_id", "name" FROM outlets WHERE "slug" = $1', [slug]);
   if (!known) throw new Error('No outlet has this slug. Nothing was added.');
+  begin(known.name);
   await init();
   const outlet = await M.Outlet.findById(known._id);
   const outletId = outlet._id;
@@ -170,41 +190,52 @@ export async function addSamplePlans(slug, now = new Date()) {
   if (await M.AuditLog.exists({ outletId, action: DONE })) return { added, notes, before: true };
 
   // Everything that could stop the sales is checked before the first write.
-  const [owner, items, plans, groups] = await Promise.all([
+  const [owner, items, plans] = await Promise.all([
     // Every owner reaches every outlet.
     M.User.findOne({ role: 'owner', active: true }).sort({ createdAt: 1 }),
-    M.Item.find({ outletId }).sort({ createdAt: 1 }), Plan.find({ outletId }), M.AddonGroup.find({ outletId }),
+    M.Item.find({ outletId }).sort({ createdAt: 1 }), Plan.find({ outletId }),
   ]);
-  if (!owner) fail(409, 'There is no owner account to bill the plans. Nothing was added.');
   const codes = new Set(PLANS.flatMap((p) => p.menus.flatMap((m) => m.dishes.map((d) => d.code))));
   const wanted = DISHES.filter((d) => codes.has(d.code));
-  for (const { terms } of PLANS) if (byName(plans, terms.name)?.active === false) fail(409, `The plan ${terms.name} is not on sale. Put it on sale and run this again.`);
-  for (const item of wanted.map((d) => byName(items, d.name)).filter(Boolean)) {
-    // A plan meal picks no add-ons, so this refuses a dish that needs one, as the menu page does.
-    priceLine(item, { variant: sizeOf(item), qty: 1 }, groups);
-  }
+  await checkReady(outlet, owner, plans, wanted, items);
 
   const itemOf = (name) => byName(items, name);
-  await addMenu(outlet, wanted.filter((d) => !itemOf(d.name)), items, added);
-  await addPlans(outletId, plans, itemOf, added);
-  const run = { outlet, owner, settings: await settingsOf(outletId), now, plans, itemOf, added, notes };
-  for (const s of SUBSCRIBERS) await addSubscriber(s, run);
-  await logIn(null, outletId, { name: 'Sample data' }, DONE, `${WEEKLY}, ${MONTHLY}`);
+  try {
+    await addMenu(outlet, wanted.filter((d) => !itemOf(d.name)), items, added);
+    await addPlans(outletId, plans, itemOf, added);
+    const run = { outlet, owner, settings: await settingsOf(outletId), now, plans, itemOf, added, notes };
+    for (const s of SUBSCRIBERS) await addSubscriber(s, run);
+    await logIn(null, outletId, { name: 'Sample data' }, DONE, `${WEEKLY}, ${MONTHLY}`);
+  } catch (e) {
+    throw Object.assign(e, { halfWay: true });
+  }
   return { added, notes, before: false };
 }
+
+/** The driver says which host it would use, because an address can name a second one. This does not connect. */
+export const onThisComputer = (url) => ['localhost', '127.0.0.1', '::1'].includes(new pg.Client({ connectionString: readUrl(url) }).host.toLowerCase().replace(/^\[|\]$/g, ''));
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let connected = false;
   try {
+    const args = process.argv.slice(2);
+    const live = args.includes('--live');
+    const slugs = args.filter((a) => a !== '--live');
+    if (slugs.length !== 1) fail(400, 'Name one outlet: npm run seed:plans -- <outlet-slug> [--live]');
+    // Without DATABASE_URL the address comes from server/.env, and the demo outlet there can have the same slug.
+    const here = onThisComputer(config.databaseUrl);
+    if (!here && !live) fail(400, 'DATABASE_URL is a hosted database. Add --live if you mean that one. Nothing was added.');
+    if (here && live) fail(400, 'DATABASE_URL is a database on this computer, not a live one. Set it to the live database, or leave out --live. Nothing was added.');
     // A hosted database that sleeps takes a while to answer the first time.
     await connect(config.databaseUrl, { timeout: 15000 });
     connected = true;
-    const { added, notes, before } = await addSamplePlans(process.argv[2]);
+    const { added, notes, before } = await addSamplePlans(slugs[0], (name) => console.log(`${name}, on ${here ? 'this computer' : 'a hosted database'}`));
     if (before) console.log('The sample meal plans were already added to this outlet. Nothing was added.');
     else console.log(['Sample meal plans added:', ...Object.entries(added).map(([what, n]) => `  ${what}: ${n}`), ...notes].join('\n'));
   } catch (e) {
     // The message of a connection error can hold the database's address, so only its code is shown.
-    console.error('Sample meal plans:', connected && !e.syscall ? e.message : `The database could not be reached (${e.code ?? 'no answer'}). Check DATABASE_URL.`);
+    console.error('Sample meal plans:', e instanceof HttpError || (connected && !e.syscall) ? e.message : `The database could not be reached (${e.code ?? 'no answer'}). Check DATABASE_URL.`);
+    if (e.halfWay) console.error('Some data may have been added. Run the same command again: it adds the rest, and bills nobody twice.');
     process.exitCode = 1;
   }
   await disconnect();
