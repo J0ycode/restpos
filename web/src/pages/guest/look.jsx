@@ -90,11 +90,11 @@ export function CategoryRow({ categories, items, value, onPick, t }) {
   );
 }
 
-/** The few dishes shown on the large plate: those with a photo, then the first of each category. Never one that is sold out. */
+/** The few dishes shown on the large plate: those with a photo, then the first of each category, then the rest. Never one that is sold out. */
 export function featuredDishes(items, categories) {
   const open = items.filter((i) => i.available);
   const firsts = categories.map((c) => open.find((i) => i.categoryId === c._id)).filter(Boolean);
-  return [...new Set([...open.filter((i) => i.photo), ...firsts])].slice(0, 6);
+  return [...new Set([...open.filter((i) => i.photo), ...firsts, ...open])].slice(0, 6);
 }
 
 /** The price of the cheapest size. */
@@ -108,7 +108,7 @@ export function DishWords({ item, category, markup, count, t, onAdd }) {
   return <>
     <div className="lines-in" key={item._id}>
       <p className="eyebrow"><Diet diet={item.diet} />{category}</p>
-      <h2 className={item.name.length > 28 ? 'title long' : 'title'}>{item.name}</h2>
+      <h2 className={item.name.length > 22 ? 'title long' : 'title'}>{item.name}</h2>
       {about && <p className="about">{about}</p>}
     </div>
     <div className="buy"><p className="cost"><span>{item.variants?.length > 1 && <small>{t.from} </small>}<Price paise={marked(lowest(item), markup)} /></span></p><AddButton {...{ item, count, t, onAdd }} className="primary" /></div>

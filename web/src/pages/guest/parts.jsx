@@ -38,16 +38,16 @@ export function GuestChoose({ item, category, addons, markup, t, onAdd, onClose 
   return (
     <GuestDialog title={item.name} t={t} onClose={onClose}>
       <div className="form">
-      {item.photo && <div className="platter"><Plate dish={{ ...item, category }} /></div>}
-      <div className="line-row"><p className="price"><Diet diet={item.diet} /><Price paise={line?.unitPrice ?? marked(item.price, markup)} /></p>
-        <div className="step"><button type="button" aria-label={`${t.less}: ${item.name}`} disabled={qty <= 1} onClick={() => setQty(qty - 1)}><Minus aria-hidden="true" /></button><output key={qty}>{qty}</output><button type="button" aria-label={`${t.more}: ${item.name}`} disabled={qty >= 50} onClick={() => setQty(qty + 1)}><Plus aria-hidden="true" /></button></div>
-      </div>
-      {item.contains && <ul className="contains">{item.contains.map((x) => <li key={x}>{x}</li>)}</ul>}
-      {item.description && <p className="mute">{item.description}</p>}
-      {item.variants?.length > 0 && <fieldset><legend>{t.size}</legend>{item.variants.map((v) => <label className="check" key={v.name}><input type="radio" name="size" checked={v.name === variant} onChange={() => setVariant(v.name)} />{v.name} · {rupees(marked(v.price, markup))}</label>)}</fieldset>}
-      {groups.map((g) => <fieldset key={g._id}><legend>{g.name}{g.min > 0 && ` (${t.choose} ${g.min})`}</legend>{g.options.map((o) => <label className="check" key={o._id}><input type={g.min === 1 && g.max === 1 ? 'radio' : 'checkbox'} name={g._id} checked={picked.includes(o._id)} onChange={() => toggle(g, o._id)} />{o.name}{o.price > 0 && ` · ${rupees(marked(o.price, markup))}`}</label>)}</fieldset>)}
-      <label className="field"><span>{t.kitchenNote} ({t.optional})</span><input value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} /></label>
-      <div className="end"><button type="button" className="primary" disabled={!line || !item.available} onClick={() => onAdd({ ...line, choice })}>{!item.available ? t.soldOut : line ? `${t.add} · ${rupees(line.unitPrice * qty)}` : t.chooseFirst}</button></div>
+        {item.photo && <div className="platter"><Plate dish={{ ...item, category }} /></div>}
+        <div className="line-row"><p className="price"><Diet diet={item.diet} /><Price paise={line?.unitPrice ?? marked(item.price, markup)} /></p>
+          <div className="step"><button type="button" aria-label={`${t.less}: ${item.name}`} disabled={qty <= 1} onClick={() => setQty(qty - 1)}><Minus aria-hidden="true" /></button><output key={qty}>{qty}</output><button type="button" aria-label={`${t.more}: ${item.name}`} disabled={qty >= 50} onClick={() => setQty(qty + 1)}><Plus aria-hidden="true" /></button></div>
+        </div>
+        {item.contains && <ul className="contains">{item.contains.map((x) => <li key={x}>{x}</li>)}</ul>}
+        {item.description && <p className="mute">{item.description}</p>}
+        {item.variants?.length > 0 && <fieldset><legend>{t.size}</legend>{item.variants.map((v) => <label className="check" key={v.name}><input type="radio" name="size" checked={v.name === variant} onChange={() => setVariant(v.name)} />{v.name} · {rupees(marked(v.price, markup))}</label>)}</fieldset>}
+        {groups.map((g) => <fieldset key={g._id}><legend>{g.name}{g.min > 0 && ` (${t.choose} ${g.min})`}</legend>{g.options.map((o) => <label className="check" key={o._id}><input type={g.min === 1 && g.max === 1 ? 'radio' : 'checkbox'} name={g._id} checked={picked.includes(o._id)} onChange={() => toggle(g, o._id)} />{o.name}{o.price > 0 && ` · ${rupees(marked(o.price, markup))}`}</label>)}</fieldset>)}
+        <label className="field"><span>{t.kitchenNote} ({t.optional})</span><input value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} /></label>
+        <div className="end"><button type="button" className="primary" disabled={!line || !item.available} onClick={() => onAdd({ ...line, choice })}>{!item.available ? t.soldOut : line ? `${t.add} · ${rupees(line.unitPrice * qty)}` : t.chooseFirst}</button></div>
       </div>
     </GuestDialog>
   );

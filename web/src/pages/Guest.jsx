@@ -91,20 +91,22 @@ function Shop({ d, base, atTable, t, picker, reload }) {
     ? [{ _id: 'sorted', name: d.categories.find((c) => c._id === cat)?.name || t.menu, list: shown.filter((i) => !cat || i.categoryId === cat).sort((a, b) => (priceOf(a) - priceOf(b)) * (sort === 'low' ? 1 : -1)) }]
     : d.categories.filter((c) => !cat || c._id === cat).map((c) => ({ ...c, list: shown.filter((i) => i.categoryId === c._id) }));
   const filled = groups.filter((g) => g.list.length);
+  // The large plate follows the same filters as the menu. With no match it stays, empty, so the controls below it do not move.
+  const featured = featuredDishes(shown.filter((i) => !cat || i.categoryId === cat), d.categories);
+  const at = Math.max(0, featured.findIndex((i) => i._id === picked));
+  const onStage = featured[at];
   const catName = (i) => d.categories.find((c) => c._id === i.categoryId)?.name;
   const itemOf = (l) => d.items.find((x) => x._id === l.choice.itemId);
   const best = cat || find || veg || onlySaved ? [] : d.popular.map((id) => d.items.find((i) => i._id === id)).filter((i) => i?.available);
   const count = lines.reduce((a, l) => a + l.qty, 0);
   const countOf = (i) => lines.reduce((a, l) => a + (l.choice.itemId === i._id ? l.qty : 0), 0);
   const plain = !d.items.some((i) => i.photo);
-  const featured = again ? [] : featuredDishes(d.items, d.categories);
-  const at = Math.max(0, featured.findIndex((i) => i._id === picked));
   const onPlate = (i) => ({ ...i, category: catName(i) });
   const heart = (id) => setHearts((h) => (h.includes(id) ? h.filter((x) => x !== id) : [...h, id]));
   return <>
     <GuestHead title={o.name} sub={atTable ? `${t.table} ${d.table}` : o.address}>{picker}</GuestHead>
-    {featured.length > 0 && <Stage t={t} label={t.menu} at={at} onPick={setPicked} dishes={[onPlate(featured[at])]} items={featured.map((i) => ({ key: i._id, name: i.name, note: `${i.variants?.length > 1 ? `${t.from} ` : ''}${rupees(marked(lowest(i), markup))}`, dish: onPlate(i) }))}>
-      <DishWords item={featured[at]} category={catName(featured[at])} markup={markup} count={countOf(featured[at])} t={t} onAdd={() => tap(featured[at])} />
+    {!again && d.items.some((i) => i.available) && <Stage t={t} label={t.menu} at={at} onPick={setPicked} dishes={onStage ? [onPlate(onStage)] : []} items={featured.map((i) => ({ key: i._id, name: i.name, note: `${i.variants?.length > 1 ? `${t.from} ` : ''}${rupees(marked(lowest(i), markup))}`, dish: onPlate(i) }))}>
+      {onStage && <DishWords item={onStage} category={catName(onStage)} markup={markup} count={countOf(onStage)} t={t} onAdd={() => tap(onStage)} />}
     </Stage>}
     <div className="browse">
       <p className="hello"><strong>{t.hungry}</strong> {t.orderEat}</p>

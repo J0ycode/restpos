@@ -63,7 +63,7 @@ export function WaitPlace() {
   };
   return <main className="guest"><GuestLoading state={state} t={t}>{(d) => <>
     <GuestHead title={d.outlet} sub={d.phone}>{picker}</GuestHead>
-    <PlatePage on={d.status === 'waiting' && <b className="on-plate" role="status">{d.position}</b>}>
+    <PlatePage on={d.status === 'waiting' && <b className="on-plate" role="status"><span className="hear">{t.yourPlace}: </span>{d.position}</b>}>
       <div className="lines-in" role="status">
         <h2 className="title">{d.status === 'waiting' ? t.yourPlace : d.status === 'seated' ? t.seated : t.placeClosed}</h2>
         {d.status === 'waiting' && <p className="about">{t.placeNote}</p>}
