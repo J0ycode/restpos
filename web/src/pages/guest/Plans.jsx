@@ -25,7 +25,7 @@ export function Plans() {
   const [t, picker] = useText();
   const state = useData(`/public/store/${encodeURIComponent(slug)}/plans`);
   const gone = [400, 404].includes(state.error?.status);
-  return <main className="guest plate-look">{gone
+  return <main className="guest">{gone
     ? <><GuestHead title={t.plans}>{picker}</GuestHead><EmptyPlate title={t.plansGone}><p className="about">{t.plansGoneNote}</p></EmptyPlate></>
     : <GuestLoading state={state} t={t}>{(d) => <PlanList d={d} slug={slug} t={t} picker={picker} />}</GuestLoading>}</main>;
 }
@@ -105,7 +105,7 @@ function RequestForm({ d, slug, plan, tax, form, setForm, request, t, onClose })
     }
   };
   return (
-    <GuestDialog title={plan.name} sub={t[plan.period]} t={t} kind="drawer" onClose={onClose}>
+    <GuestDialog title={plan.name} sub={t[plan.period]} t={t} onClose={onClose}>
       <form className="form" onSubmit={send}>
         <div className="line-row"><span id="portions">{t.portions}</span><Qty t={t} name={t.portions} qty={form.portions} onChange={(n) => setForm((f) => ({ ...f, portions: Math.min(20, Math.max(1, n)) }))} /></div>
         <div className="field"><span id="how">{t.howGet}</span><div className="picks" role="group" aria-labelledby="how">{['pickup', 'delivery'].map((k) => <button type="button" key={k} aria-pressed={form.type === k} onClick={() => setForm((f) => ({ ...f, type: k }))}>{t[k]}</button>)}</div></div>

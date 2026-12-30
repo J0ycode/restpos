@@ -60,63 +60,73 @@ export function Stage({ items, at, onPick, dishes, off, label, t, children }) {
   );
 }
 
+/** A page with one thing to say, beside a plate that is empty or carries a number. */
+export const PlatePage = ({ on, children }) => <section className="stage bare"><div className="say">{children}</div><div className="platter"><div><Plate /></div>{on}</div></section>;
+
 /** A page with nothing to choose: a wrong link, or a plan that is over. */
-export const EmptyPlate = ({ title, children }) => <section className="stage bare"><div className="platter"><div><Plate /></div></div><div className="say"><h2 className="title">{title}</h2>{children}</div></section>;
+export const EmptyPlate = ({ title, children }) => <PlatePage><h2 className="title">{title}</h2>{children}</PlatePage>;
 
 export function GuestHead({ title, sub, children }) {
-  return <header className="guest-head"><span className="mark" aria-hidden="true">{[...title][0]}</span><div><h1>{title}</h1>{sub && <p>{sub}</p>}</div>{children}</header>;
+  return <header className="guest-head"><div><h1>{title}</h1>{sub && <p>{sub}</p>}</div>{children}</header>;
 }
 
-/** Categories on a curve: the middle one sits highest and its neighbours drop away. */
-export function CategoryArc({ categories, items, value, onPick, t }) {
-  const list = useRef();
-  const middle = Math.floor(categories.length / 2);
-  const all = [...categories.slice(0, middle), { _id: '', name: t.all }, ...categories.slice(middle)];
-  const centre = (el, behavior) => list.current.scrollTo({ left: el.offsetLeft + el.offsetWidth / 2 - list.current.clientWidth / 2, behavior });
-  useEffect(() => {
-    const el = list.current;
-    let frame = 0;
-    const draw = () => {
-      frame = 0;
-      const box = el.getBoundingClientRect();
-      const half = Math.max(box.width / 2, 1);
-      for (const b of el.children) {
-        const r = b.getBoundingClientRect();
-        const d = Math.min(1.4, Math.abs(r.left + r.width / 2 - box.left - half) / half);
-        b.style.setProperty('--arc', `${(d * d * 34).toFixed(1)}px`);
-      }
-    };
-    const queue = () => { frame ||= requestAnimationFrame(draw); };
-    centre(el.querySelector('[aria-pressed=true]'), 'instant');
-    draw();
-    el.addEventListener('scroll', queue, { passive: true });
-    window.addEventListener('resize', queue);
-    return () => { cancelAnimationFrame(frame); el.removeEventListener('scroll', queue); window.removeEventListener('resize', queue); };
-  }, []);
+/** The categories in one row of small plates. */
+export function CategoryRow({ categories, items, value, onPick, t }) {
   const pick = (id) => (e) => {
-    centre(e.currentTarget, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth');
+    const b = e.currentTarget;
+    const list = b.parentElement;
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // Only the row scrolls, never the page.
+    list.scrollTo({ left: b.offsetLeft - (list.clientWidth - b.offsetWidth) / 2, behavior: calm ? 'instant' : 'smooth' });
     onPick(id);
   };
   return (
-    <div className="arc"><div className="arc-list" ref={list} role="group" aria-label={t.categories}>{all.map((c) => {
+    <div className="kinds" role="group" aria-label={t.categories}>{[{ _id: '', name: t.all }, ...categories].map((c) => {
       const own = c._id && items.find((i) => i.categoryId === c._id && i.photo);
       const src = own ? photoUrl(own.photo) : c._id && find(PICTURES, c.name);
       const Icon = (c._id && find(ICONS, c.name)) || UtensilsCrossed;
-      return <button type="button" key={c._id} aria-pressed={value === c._id} onClick={pick(c._id)}><span className="photo">{src ? <img src={src} alt="" /> : <Icon aria-hidden="true" />}</span>{c.name}</button>;
-    })}</div></div>
+      return <button type="button" key={c._id} aria-pressed={value === c._id} onClick={pick(c._id)}><span className={src ? 'dark-plate served' : 'dark-plate'} aria-hidden="true"><span className="photo">{src ? <img src={src} alt="" /> : <Icon />}</span></span>{c.name}</button>;
+    })}</div>
   );
 }
 
-export function DishCard({ item, category, markup, count, saved, t, onOpen, onAdd, onSave }) {
-  const from = item.variants?.length ? Math.min(...item.variants.map((v) => v.price)) : item.price;
+/** The few dishes shown on the large plate: those with a photo, then the first of each category. Never one that is sold out. */
+export function featuredDishes(items, categories) {
+  const open = items.filter((i) => i.available);
+  const firsts = categories.map((c) => open.find((i) => i.categoryId === c._id)).filter(Boolean);
+  return [...new Set([...open.filter((i) => i.photo), ...firsts])].slice(0, 6);
+}
+
+/** The price of the cheapest size. */
+export const lowest = (item) => (item.variants?.length ? Math.min(...item.variants.map((v) => v.price)) : item.price);
+
+const AddButton = ({ item, count, className = '', t, onAdd, children }) => <button type="button" className={`add ${className}`} aria-label={`${t.add}: ${item.name}`} onClick={onAdd}>{children}<span>{t.add}</span>{count > 0 && <b key={count}>{count}</b>}</button>;
+
+/** Name, price and Add for the dish on the large plate. */
+export function DishWords({ item, category, markup, count, t, onAdd }) {
+  const about = item.contains?.join(', ') || item.description;
+  return <>
+    <div className="lines-in" key={item._id}>
+      <p className="eyebrow"><Diet diet={item.diet} />{category}</p>
+      <h2 className={item.name.length > 28 ? 'title long' : 'title'}>{item.name}</h2>
+      {about && <p className="about">{about}</p>}
+    </div>
+    <div className="buy"><p className="cost"><span>{item.variants?.length > 1 && <small>{t.from} </small>}<Price paise={marked(lowest(item), markup)} /></span></p><AddButton {...{ item, count, t, onAdd }} className="primary" /></div>
+  </>;
+}
+
+/** One line of the menu. Kept light, because a menu can have a hundred of them. */
+export function DishRow({ item, category, markup, plain, count, saved, t, onOpen, onAdd, onSave }) {
   return (
     <article className={`dish${item.available ? '' : ' out'}`}>
-      <DishPhoto item={item} category={category} />
+      {!plain && <DishPhoto item={item} category={category} />}
+      <div>
+        <h3><Diet diet={item.diet} /><button type="button" className="open" aria-haspopup="dialog" onClick={onOpen}>{item.name}</button></h3>
+        {(item.contains || item.description) && <p className="mute">{item.contains?.join(', ') || item.description}</p>}
+        <p className="price">{item.variants?.length > 1 && <small>{t.from} </small>}{rupees(marked(lowest(item), markup))}</p>
+      </div>
       <button type="button" className="heart" aria-pressed={saved} aria-label={`${t.save}: ${item.name}`} onClick={onSave}><Heart aria-hidden="true" /></button>
-      <h3><Diet diet={item.diet} /><button type="button" className="open" aria-haspopup="dialog" onClick={onOpen}>{item.name}</button></h3>
-      {(item.contains || item.description) && <p className="mute">{item.contains?.join(', ') || item.description}</p>}
-      <div className="foot"><span className="price">{item.variants?.length > 1 && <small>{t.from} </small>}{rupees(marked(from, markup))}</span>
-        {item.available ? <button type="button" className="add" aria-label={`${t.add}: ${item.name}`} onClick={onAdd}><Plus aria-hidden="true" /><span>{t.add}</span>{count > 0 && <b key={count}>{count}</b>}</button> : <strong className="sold">{t.soldOut}</strong>}</div>
+      {item.available ? <AddButton {...{ item, count, t, onAdd }}><Plus aria-hidden="true" /></AddButton> : <strong className="sold">{t.soldOut}</strong>}
     </article>
   );
 }

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Minus, Plus, X } from 'lucide-react';
+import { Minus, Plus, X } from 'lucide-react';
 import { marked, priceLine } from '../../../../shared/billing.js';
 import { post } from '../../api.js';
 import { qrImage, upiLink } from '../../print.jsx';
 import { Diet, rupees } from '../../ui.jsx';
-import { DishPhoto } from './look.jsx';
+import { Plate, Price } from './look.jsx';
 
-export function GuestDialog({ title, sub, t, kind, onClose, children }) {
+export function GuestDialog({ title, sub, t, onClose, children }) {
   const ref = useRef();
   useEffect(() => {
     const from = document.activeElement;
@@ -14,7 +14,7 @@ export function GuestDialog({ title, sub, t, kind, onClose, children }) {
     return () => from?.focus?.({ preventScroll: true });
   }, []);
   return (
-    <dialog ref={ref} className={kind} aria-label={title} onCancel={(e) => { if (e.target === ref.current) { e.preventDefault(); onClose(); } }} onMouseDown={(e) => e.target === ref.current && onClose()}>
+    <dialog ref={ref} aria-label={title} onCancel={(e) => { if (e.target === ref.current) { e.preventDefault(); onClose(); } }} onMouseDown={(e) => e.target === ref.current && onClose()}>
       <div className="dialog-in"><header><div><h2>{title}</h2>{sub && <p className="mute">{sub}</p>}</div><button type="button" className="round" aria-label={t.close} onClick={onClose}><X aria-hidden="true" /></button></header>{children}</div>
     </dialog>
   );
@@ -36,15 +36,19 @@ export function GuestChoose({ item, category, addons, markup, t, onAdd, onClose 
     return [...(g.max === 1 ? p.filter((x) => !g.options.some((o) => o._id === x)) : p), id];
   });
   return (
-    <GuestDialog title={item.name} t={t} kind="sheet" onClose={onClose}>
-      <div className="plate">{item.photo && <DishPhoto item={item} category={category} />}
-        <div className="amount"><button type="button" aria-label={`${t.less}: ${item.name}`} disabled={qty <= 1} onClick={() => setQty(qty - 1)}><Minus aria-hidden="true" /></button><output key={qty}>{qty}</output><button type="button" aria-label={`${t.more}: ${item.name}`} disabled={qty >= 50} onClick={() => setQty(qty + 1)}><Plus aria-hidden="true" /></button></div>
+    <GuestDialog title={item.name} t={t} onClose={onClose}>
+      <div className="form">
+      {item.photo && <div className="platter"><Plate dish={{ ...item, category }} /></div>}
+      <div className="line-row"><p className="price"><Diet diet={item.diet} /><Price paise={line?.unitPrice ?? marked(item.price, markup)} /></p>
+        <div className="step"><button type="button" aria-label={`${t.less}: ${item.name}`} disabled={qty <= 1} onClick={() => setQty(qty - 1)}><Minus aria-hidden="true" /></button><output key={qty}>{qty}</output><button type="button" aria-label={`${t.more}: ${item.name}`} disabled={qty >= 50} onClick={() => setQty(qty + 1)}><Plus aria-hidden="true" /></button></div>
       </div>
-      <div><p className="price"><Diet diet={item.diet} />{rupees(line?.unitPrice ?? marked(item.price, markup))}</p>{item.contains && <ul className="contains">{item.contains.map((x) => <li key={x}>{x}</li>)}</ul>}{item.description && <p>{item.description}</p>}</div>
+      {item.contains && <ul className="contains">{item.contains.map((x) => <li key={x}>{x}</li>)}</ul>}
+      {item.description && <p className="mute">{item.description}</p>}
       {item.variants?.length > 0 && <fieldset><legend>{t.size}</legend>{item.variants.map((v) => <label className="check" key={v.name}><input type="radio" name="size" checked={v.name === variant} onChange={() => setVariant(v.name)} />{v.name} · {rupees(marked(v.price, markup))}</label>)}</fieldset>}
       {groups.map((g) => <fieldset key={g._id}><legend>{g.name}{g.min > 0 && ` (${t.choose} ${g.min})`}</legend>{g.options.map((o) => <label className="check" key={o._id}><input type={g.min === 1 && g.max === 1 ? 'radio' : 'checkbox'} name={g._id} checked={picked.includes(o._id)} onChange={() => toggle(g, o._id)} />{o.name}{o.price > 0 && ` · ${rupees(marked(o.price, markup))}`}</label>)}</fieldset>)}
       <label className="field"><span>{t.kitchenNote} ({t.optional})</span><input value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} /></label>
-      <button type="button" className="primary knob" disabled={!line || !item.available} onClick={() => onAdd({ ...line, choice })}><span>{!item.available ? t.soldOut : line ? `${t.add} · ${rupees(line.unitPrice * qty)}` : t.chooseFirst}</span><i><ArrowRight aria-hidden="true" /></i></button>
+      <div className="end"><button type="button" className="primary" disabled={!line || !item.available} onClick={() => onAdd({ ...line, choice })}>{!item.available ? t.soldOut : line ? `${t.add} · ${rupees(line.unitPrice * qty)}` : t.chooseFirst}</button></div>
+      </div>
     </GuestDialog>
   );
 }
@@ -63,7 +67,7 @@ export function CallButtons({ base, t }) {
       setBusy(false);
     }
   };
-  return <div className="form"><div className="row"><button type="button" disabled={busy} onClick={() => call('staff')}>{t.callStaff}</button><button type="button" disabled={busy} onClick={() => call('bill')}>{t.askBill}</button></div><p role="status" className={note?.bad ? 'bad-text' : 'ok-text'}>{note?.text}</p></div>;
+  return <div className="calls"><div className="row"><button type="button" disabled={busy} onClick={() => call('staff')}>{t.callStaff}</button><button type="button" disabled={busy} onClick={() => call('bill')}>{t.askBill}</button></div><p role="status" className={note?.bad ? 'bad-text' : 'ok-text'}>{note?.text}</p></div>;
 }
 
 export function PayByUpi({ pay, name, t }) {

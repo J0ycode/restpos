@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import '@fontsource-variable/bodoni-moda/opsz.css';
 import '@fontsource-variable/instrument-sans/wght.css';
-import '@fontsource-variable/urbanist/wght.css';
 import '../../guest.css';
 
 const en = {

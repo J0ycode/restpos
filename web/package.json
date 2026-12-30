@@ -11,7 +11,6 @@
     "@fontsource-variable/anek-latin": "^5.3.1",
     "@fontsource-variable/bodoni-moda": "^6.0.0",
     "@fontsource-variable/instrument-sans": "^6.0.0",
-    "@fontsource-variable/urbanist": "^5.3.1",
     "lucide-react": "^1.95.0",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",

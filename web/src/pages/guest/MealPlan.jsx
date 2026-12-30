@@ -22,7 +22,7 @@ export function MealPlan() {
   useRefresh(state.reload, 60000);
   // A link can also stop working while the page is open, when the restaurant replaces it.
   const gone = [400, 404].includes(state.error?.status);
-  return <main className="guest plate-look">{gone
+  return <main className="guest">{gone
     ? <><GuestHead title={t.myPlan}>{picker}</GuestHead><EmptyPlate title={t.linkGone}><p className="about">{t.linkGoneNote}</p></EmptyPlate></>
     : <GuestLoading state={state} t={t}>{(d) => <Dashboard {...{ d, base, token, t, picker }} stale={state.error && (isOffline(state.error) ? t.offline : state.error.message)} reload={state.reload} />}</GuestLoading>}</main>;
 }
@@ -191,7 +191,7 @@ function MoreForm({ d, base, meal, when, t, reload, onClose }) {
     }
   };
   return (
-    <GuestDialog title={t.askMore} sub={`${t.extraFor}: ${when}`} t={t} kind="drawer" onClose={onClose}>
+    <GuestDialog title={t.askMore} sub={`${t.extraFor}: ${when}`} t={t} onClose={onClose}>
       {!d.items.length ? <p className="empty">{t.noExtras}</p> : <form className="form" onSubmit={send}>
         {d.items.length > 8 && <input type="search" aria-label={t.search} placeholder={t.search} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()} />}
         <fieldset className="pick-dish"><legend className="hear">{t.chooseDish}</legend>
@@ -238,7 +238,7 @@ function PauseForm({ d, base, t, reload, onClose }) {
   };
   const list = (rows) => <ul className="dates">{rows.map((x) => <li key={`${x.date} ${x.meal}`}>{dayText(t, x.date)}, {t[x.meal].toLowerCase()}</li>)}</ul>;
   return (
-    <GuestDialog title={t.pause} sub={d.plan.name} t={t} kind="drawer" onClose={onClose}>
+    <GuestDialog title={t.pause} sub={d.plan.name} t={t} onClose={onClose}>
       <form className="form" onSubmit={send}>
         <label className="field"><span>{t.pauseFrom}</span><input type="date" required min={d.today} max={last} value={from} onChange={(e) => { setFrom(e.target.value); if (e.target.value > to) setTo(e.target.value); setOut(null); }} /></label>
         <label className="field"><span>{t.pauseTo}</span><input type="date" required min={from || d.today} max={last} value={to} onChange={(e) => { setTo(e.target.value); setOut(null); }} /></label>

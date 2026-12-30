@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { post, useData } from '../../api.js';
-import { GuestHead } from './look.jsx';
+import { EmptyPlate, GuestHead, PlatePage } from './look.jsx';
 import { GuestLoading, useText } from './text.jsx';
 
 export function useRefresh(reload, ms) {
@@ -31,8 +31,8 @@ export function JoinWaitlist() {
   };
   return <main className="guest"><GuestLoading state={state} t={t}>{(d) => <>
     <GuestHead title={d.outlet} sub={t.joinTitle}>{picker}</GuestHead>
-    {!d.open ? <p className="empty">{t.joinClosed} {d.phone}</p> : <>
-      <p>{t.groups}: <strong>{d.waiting}</strong></p>
+    {!d.open ? <EmptyPlate title={t.joinClosed}><p className="about">{d.phone}</p></EmptyPlate> : <PlatePage>
+      <h2 className="title">{t.groups}: <strong>{d.waiting}</strong></h2>
       <form className="form" onSubmit={join}>
         <label className="field"><span>{t.name}</span><input name="name" required maxLength={120} autoComplete="name" /></label>
         <label className="field"><span>{t.phone}</span><input name="phone" type="tel" required autoComplete="tel" /></label>
@@ -41,7 +41,7 @@ export function JoinWaitlist() {
         {error && <p className="bad-text" role="alert">{error}</p>}
         <button className="primary" disabled={busy}>{t.join}</button>
       </form>
-    </>}
+    </PlatePage>}
   </>}</GuestLoading></main>;
 }
 
@@ -63,12 +63,14 @@ export function WaitPlace() {
   };
   return <main className="guest"><GuestLoading state={state} t={t}>{(d) => <>
     <GuestHead title={d.outlet} sub={d.phone}>{picker}</GuestHead>
-    <div role="status">
-      {d.status === 'waiting' && <div className="card stat"><span>{t.yourPlace}</span><b>{d.position}</b><span className="mute">{t.placeNote}</span></div>}
-      {d.status === 'seated' && <div className="card"><h2>{t.seated}</h2></div>}
-      {d.status === 'closed' && <div className="card"><h2>{t.placeClosed}</h2><Link to={`/guest/waitlist/${d.slug}`}>{t.joinAgain}</Link></div>}
-    </div>
-    {error && <p className="bad-text" role="alert">{error}</p>}
-    {d.status === 'waiting' && <button type="button" className="danger" onClick={leave}>{t.leave}</button>}
+    <PlatePage on={d.status === 'waiting' && <b className="on-plate" role="status">{d.position}</b>}>
+      <div className="lines-in" role="status">
+        <h2 className="title">{d.status === 'waiting' ? t.yourPlace : d.status === 'seated' ? t.seated : t.placeClosed}</h2>
+        {d.status === 'waiting' && <p className="about">{t.placeNote}</p>}
+      </div>
+      {d.status === 'closed' && <Link className="button primary" to={`/guest/waitlist/${d.slug}`}>{t.joinAgain}</Link>}
+      {error && <p className="bad-text" role="alert">{error}</p>}
+      {d.status === 'waiting' && <button type="button" className="danger" onClick={leave}>{t.leave}</button>}
+    </PlatePage>
   </>}</GuestLoading></main>;
 }
